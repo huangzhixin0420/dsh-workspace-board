@@ -98,6 +98,10 @@
       function SessionRow(props) {
         var row = props.row
         var twoLine = props.twoLine === true
+        // 副行要不要显示工作区名：
+        // - 单工作区/未分组视图：全是同一组，工作区名是冗余噪音 → 不显示
+        // - 全部工作区视图：跨组列表，工作区名有用 → 显示
+        var showWorkspace = props.showWorkspace !== false
         var stateTitle = row.state === SESSION_STATE.RUNNING
           ? props.t('state.running')
           : row.state === SESSION_STATE.PENDING ? props.t('state.pending') : props.t('state.idle')
@@ -109,12 +113,9 @@
           ? jsxs('div', { className: 'wsb-main', children: [
               jsx('span', { className: 'wsb-title', title: row.title, children: row.title }),
               jsxs('span', { className: 'wsb-sub', children: [
-                jsx('span', {
-                  className: 'wsb-sub-ws',
-                  children: row.workspaceId === model.UNGROUPED_ID
-                    ? props.t('group.ungrouped')
-                    : row.workspaceTitle,
-                }),
+                showWorkspace && row.workspaceId !== model.UNGROUPED_ID
+                  ? jsx('span', { className: 'wsb-sub-ws', children: row.workspaceTitle })
+                  : null,
                 jsx('span', { className: 'wsb-sub-time', children: row.time }),
               ] }),
             ] })
@@ -469,6 +470,7 @@
                   key: row.id,
                   row: row,
                   twoLine: true,
+                  showWorkspace: scopeId === null,
                   current: row.id === currentId,
                   open: open,
                   getTriggerProps: getTriggerProps,
