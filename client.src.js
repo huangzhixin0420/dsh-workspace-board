@@ -102,15 +102,15 @@
         })
         var inner = twoLine
           ? jsxs('div', { className: 'wsb-main', children: [
-              jsx('span', { className: 'wsb-title', title: row.title }, row.title),
+              jsx('span', { className: 'wsb-title', title: row.title, children: row.title }),
               jsxs('span', { className: 'wsb-sub', children: [
-                jsx('span', { className: 'wsb-sub-ws' }, row.workspaceTitle),
-                jsx('span', { className: 'wsb-sub-time' }, row.time),
+                jsx('span', { className: 'wsb-sub-ws', children: row.workspaceTitle }),
+                jsx('span', { className: 'wsb-sub-time', children: row.time }),
               ] }),
             ] })
           : jsxs(react.Fragment, { children: [
-              jsx('span', { className: 'wsb-title', title: row.title }, row.title),
-              jsx('span', { className: 'wsb-time' }, row.time),
+              jsx('span', { className: 'wsb-title', title: row.title, children: row.title }),
+              jsx('span', { className: 'wsb-time', children: row.time }),
             ] })
         return jsx('div', {
           className: 'wsb-row' + (twoLine ? ' wsb-2l' : '') + (props.current ? ' wsb-current' : ''),
@@ -148,9 +148,9 @@
           'data-row-key': 'workspace:' + group.id,
           onClick: function () { props.onOpen(group.id) },
           children: [
-            jsx('span', { className: 'wsb-group-folder' }, jsx(IconFolderOpenRegular, { size: 14 })),
-            jsx('span', { className: 'wsb-group-name' }, group.title),
-            jsx('span', { className: 'wsb-group-count' }, countText),
+            jsx('span', { className: 'wsb-group-folder', children: jsx(IconFolderOpenRegular, { size: 14 }) }),
+            jsx('span', { className: 'wsb-group-name', children: group.title }),
+            jsx('span', { className: 'wsb-group-count', children: countText }),
             jsx('span', { className: 'wsb-group-spacer' }),
             jsx('button', {
               className: 'wsb-group-add',
@@ -196,7 +196,14 @@
         var setResults = resultsState[1]
         var searchInputRef = useRef(null)
         var searchAbortRef = useRef(null)
+        // 区段头的搜索按钮用这个开关展开搜索框（不走 inject：inject 的工厂在
+        // 组件作用域外，拿不到组件内的 state setter）。
+        var searchToggleState = useState(false)
+        var searchToggle = searchToggleState[0]
+        var setSearchToggle = searchToggleState[1]
 
+        // useContextMenu 是 hook：必须在组件顶层调用一次，把 getTriggerProps 传下去。
+        var getTriggerProps = props.useContextMenu().getTriggerProps
         var list = props.useSessions(function (state) { return state })
         var statuses = props.useSessionStatus(function (state) { return state })
         var workspaceSnapshot = props.useWorkspaces(function (state) { return state })
@@ -291,7 +298,7 @@
 
         // 搜索：250ms 防抖，超过一次的结果被新的查询取代
         useEffect(function () {
-          if (!searchOpen) return undefined
+          if (!searchOpen && !searchToggle) return undefined
           var timer = setTimeout(function () {
             var trimmed = query.trim()
             if (trimmed === '') {
@@ -311,13 +318,13 @@
             })
           }, 250)
           return function () { clearTimeout(timer) }
-        }, [query, searchOpen, props.sessions])
+        }, [query, searchOpen, searchToggle, props.sessions])
 
         // 打开搜索时聚焦输入框
         useEffect(function () {
-          if (!searchOpen) return
+          if (!searchOpen && !searchToggle) return
           if (searchInputRef.current !== null) searchInputRef.current.focus()
-        }, [searchOpen])
+        }, [searchOpen, searchToggle])
 
         // 点外面关菜单
         useEffect(function () {
@@ -334,7 +341,11 @@
           ? t('scope.all')
           : (workspaces.find(function (ws) { return ws.id === scopeId }) || { title: t('scope.all') }).title
 
-        var totalCount = scopeId === null ? rangeCounts.all : (workspaceCounts.get(scopeId) ?? 0)
+        // 区段头的计数 = 当前「时间范围 + 工作区作用域」下的会话总数。
+        // 骨架视图显示每组 1 条空闲会话，所以行数远小于计数，这里计的是会话总数。
+        var visibleCount = scopeId === null
+          ? (rangeCounts[timeRange] ?? 0)
+          : (workspaceCounts.get(scopeId) ?? 0)
 
         if (!props.wide) {
           return jsx(RailView, { t: t, requestSearch: props.requestSearch })
@@ -349,8 +360,8 @@
               className: 'wsb-range' + (timeRange === key ? ' is-on' : ''),
               onClick: function () { setTimeRange(key) },
               children: [
-                jsx('span', { key: 'label' }, t('range.' + def.labelKey)),
-                jsx('span', { key: 'n', className: 'wsb-range-n' }, String(rangeCounts[key] ?? 0)),
+                jsx('span', { key: 'label', children: t('range.' + def.labelKey) }),
+                jsx('span', { key: 'n', className: 'wsb-range-n', children: String(rangeCounts[key] ?? 0) }),
               ],
             })
           })
@@ -361,9 +372,9 @@
               className: 'wsb-menu-item' + (scopeId === ws.id ? ' is-on' : ''),
               onClick: function () { setScopeId(ws.id); setView('timeline'); setMenuOpen(false) },
               children: [
-                jsx('span', { key: 'ico', className: 'wsb-menu-ico' }, jsx(IconFolderOpenRegular, { size: 14 })),
-                jsx('span', { key: 'name', className: 'wsb-menu-name' }, ws.title),
-                jsx('span', { key: 'n', className: 'wsb-menu-n' }, String(n)),
+                jsx('span', { key: 'ico', className: 'wsb-menu-ico', children: jsx(IconFolderOpenRegular, { size: 14 }) }),
+                jsx('span', { key: 'name', className: 'wsb-menu-name', children: ws.title }),
+                jsx('span', { key: 'n', className: 'wsb-menu-n', children: String(n) }),
                 jsx('button', {
                   key: 'add',
                   className: 'wsb-menu-add',
@@ -380,18 +391,18 @@
             className: 'wsb-menu',
             role: 'menu',
             children: [
-              jsx('div', { key: 'label', className: 'wsb-menu-label' }, t('menu.range')),
-              jsxs('div', { key: 'ranges', className: 'wsb-ranges' }, rangeItems),
+              jsx('div', { key: 'label', className: 'wsb-menu-label', children: t('menu.range') }),
+              jsxs('div', { key: 'ranges', className: 'wsb-ranges', children: rangeItems }),
               jsx('div', { key: 'sep1', className: 'wsb-menu-sep' }),
-              jsx('div', { key: 'label2', className: 'wsb-menu-label' }, t('menu.workspaces')),
+              jsx('div', { key: 'label2', className: 'wsb-menu-label', children: t('menu.workspaces') }),
               jsxs('div', {
                 key: 'all',
                 className: 'wsb-menu-item' + (scopeId === null ? ' is-on' : ''),
                 onClick: function () { setScopeId(null); setView('skeleton'); setMenuOpen(false) },
                 children: [
                   jsx('span', { key: 'ico', className: 'wsb-menu-ico' }),
-                  jsx('span', { key: 'name', className: 'wsb-menu-name' }, t('menu.all')),
-                  jsx('span', { key: 'n', className: 'wsb-menu-n' }, String(rangeCounts.all)),
+                  jsx('span', { key: 'name', className: 'wsb-menu-name', children: t('menu.all') }),
+                  jsx('span', { key: 'n', className: 'wsb-menu-n', children: String(rangeCounts.all) }),
                 ],
               }),
               wsItems,
@@ -417,7 +428,7 @@
                   twoLine: false,
                   current: row.id === currentId,
                   open: open,
-                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  getTriggerProps: getTriggerProps,
                   t: t,
                 })
               }),
@@ -427,7 +438,7 @@
           body = segments.map(function (segment) {
             return jsxs(react.Fragment, { key: segment.bucket, children: [
               jsxs('div', { key: 'd', className: 'wsb-divider', children: [
-                jsx('span', { key: 'l', className: 'wsb-divider-label' }, segment.title),
+                jsx('span', { key: 'l', className: 'wsb-divider-label', children: segment.title }),
                 jsx('i', { key: 'r', className: 'wsb-divider-line' }),
               ] }),
               segment.rows.map(function (row) {
@@ -437,7 +448,7 @@
                   twoLine: true,
                   current: row.id === currentId,
                   open: open,
-                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  getTriggerProps: getTriggerProps,
                   t: t,
                 })
               }),
@@ -448,8 +459,8 @@
         var empty = body.length === 0
         if (empty) {
           body = jsxs('div', { className: 'wsb-empty', children: [
-            jsx('div', { key: 't', className: 'wsb-empty-title' }, t('empty.title')),
-            jsx('div', { key: 'h', className: 'wsb-empty-hint' }, t('empty.hint')),
+            jsx('div', { key: 't', className: 'wsb-empty-title', children: t('empty.title') }),
+            jsx('div', { key: 'h', className: 'wsb-empty-hint', children: t('empty.hint') }),
             jsx('button', {
               key: 'b',
               className: 'wsb-empty-btn',
@@ -463,7 +474,7 @@
         }
 
         var searchBar = null
-        if (searchOpen) {
+        if (searchToggle || searchOpen) {
           searchBar = jsxs('div', { className: 'wsb-search', children: [
             jsx(IconSearchOutlineRegular, { key: 'i', size: 12 }),
             jsx('input', {
@@ -492,9 +503,9 @@
         }
 
         var listContent = body
-        if (searchOpen && results !== null) {
+        if ((searchToggle || searchOpen) && results !== null) {
           listContent = results.items.length === 0
-            ? jsx('div', { className: 'wsb-empty' }, jsx('div', { className: 'wsb-empty-title' }, t('search.empty')))
+            ? jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('search.empty') }) })
             : results.items.map(function (item) {
                 var meta = list.byId[item.sessionId]
                 var title = meta !== undefined && meta.title ? meta.title : item.sessionId
@@ -511,7 +522,7 @@
                   twoLine: true,
                   current: false,
                   open: open,
-                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  getTriggerProps: getTriggerProps,
                   t: t,
                 })
               })
@@ -519,13 +530,13 @@
 
         return jsxs('div', { className: 'wsb-root', children: [
           jsxs('div', { className: 'wsb-head', children: [
-            jsx('span', { key: 'label', className: 'wsb-head-label' }, t('section.sessions')),
+            jsx('span', { key: 'label', className: 'wsb-head-label', children: t('section.sessions') }),
             jsx('button', {
               key: 'count',
               className: 'wsb-head-count',
-              title: t('scope.count', { n: rangeCounts.all }),
+              title: t('scope.count', { n: visibleCount }),
               onClick: function () { setScopeId(null); setView('timeline') },
-              children: String(rangeCounts.all),
+              children: String(visibleCount),
             }),
             jsx('button', {
               key: 'scope',
@@ -534,7 +545,7 @@
               'aria-expanded': menuOpen,
               onClick: function () { setMenuOpen(function (v) { return !v }) },
               children: [
-                jsx('span', { key: 't', className: 'wsb-scope-text' }, scopeName),
+                jsx('span', { key: 't', className: 'wsb-scope-text', children: scopeName }),
                 jsx(IconChevronDownOutlineRegular, { key: 'i', size: 11 }),
               ],
             }),
@@ -543,12 +554,12 @@
               key: 'search',
               className: 'wsb-icon-btn',
               'aria-label': t('action.search'),
-              onClick: function () { props.requestSearch() },
+              onClick: function () { setSearchToggle(function (v) { return !v }) },
               children: jsx(IconSearchOutlineRegular, { size: 14 }),
             }),
           ] }),
           searchBar,
-          jsxs('div', { className: 'wsb-list' }, listContent),
+          jsxs('div', { className: 'wsb-list', children: listContent }),
           menu,
         ] })
       }
@@ -577,7 +588,6 @@
                 return {
                   navigation: navigation,
                   sessions: sessions,
-                  requestSearch: function () { setSearchOpen(true) },
                 }
               },
             }, WorkspaceBoard)

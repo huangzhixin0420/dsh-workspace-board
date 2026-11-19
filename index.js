@@ -10,7 +10,7 @@
  * @param {object} ctx - 服务端根 Context
  */
 export function apply(ctx) {
-  ctx.set('workspaceBoard', {})
+  ctx.provide('workspaceBoard', {})
 }
 
 export const inject = []

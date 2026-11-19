@@ -56,6 +56,17 @@ if (!src.includes(marker)) {
 }
 
 const out = src.replace(marker, replacement)
+
+// 防线：React 的 jsx-runtime 签名是 jsx(type, config, maybeKey) —— 第三参数永远是
+// key，不是 children。老式 createElement 写法把第三参数当 children，在这里会被
+// 静默丢弃（内容不渲染且不报错）。构建期直接拦下。
+const thirdArg = /\bj?sxs?\('[^']+',\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\},\s*[^\n]+?\)(?=[,\)])/g
+const offenders = out.match(thirdArg) ?? []
+if (offenders.length > 0) {
+  console.error('build: 发现 jsx/jsxs 的第三参数用法（会被当成 key，children 丢失）：')
+  for (const line of offenders) console.error('  ' + line.slice(0, 120))
+  process.exit(1)
+}
 const banner = '// 由 build.mjs 自动生成 —— 源文件在 client.src.js 与 lib/，改源码后重新构建。\n'
 writeFileSync(join(root, 'client.js'), banner + out)
 console.log('build: client.js 已生成', out.length, '字节')
