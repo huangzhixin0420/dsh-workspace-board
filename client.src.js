@@ -1,0 +1,593 @@
+// 会话面板（dsh-workspace-board）——Web GUI 客户端半身。
+//
+// 手写 ModuleLoader 客户端，与 dsh-main-model-pool / dsh-auto-vision-bridge 同范式：
+// dsh.client.platform = "web" + exports.apply / exports.inject。
+//
+// 本插件接管侧栏的 `sidebar.workspaces` 区段（single slot），用 priority = -1
+// 压过出厂 ui-workspace 的 WorkspaceBrowser（出厂未传 priority，缺省 0；
+// slot 的 priority 升序、数值最小者渲染，见 ui-slots/src/index.ts:1275/1356
+// 与 ui-renderer/src/client/scoped-slots.tsx:1439）。
+//
+// 接管后的取舍（重要）：
+//   · 本条目**不声明** children —— 出厂条目已声明那 5 个子槽，重复声明会让
+//     ui-workspace 的 register 抛错并拖垮整个 boot（ui-slots/src/index.ts:1318）。
+//     代价是拿不到 renderSlot('sidebar.workspaces.session.row.action') 等子槽，
+//     出厂注册的置顶/归档悬停按钮会变成不渲染的孤儿条目。本插件自己实现行内按钮。
+//   · 右键菜单**不受影响**：出厂的贡献端注册在 ctx.contextMenus 上（插件级），
+//     本插件在行上调用 getTriggerProps 即可复用置顶/重命名/分叉/归档/复制 ID。
+//   · 服务级能力（打开会话、新建会话、归档/置顶、快捷键）全部走 ctx.get('uiWorkspace')，
+//     不重写。
+(function () {
+  var NS = 'workspaceBoard'
+
+  window.__ModuleLoader__.load({
+    id: 'dsh-workspace-board',
+    factory: function (require) {
+      var module = { exports: {} }
+      var exports = module.exports
+      Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
+      var jsxRuntime = require('react/jsx-runtime')
+      var react = require('react')
+      var primitives = require('@deepseek-ai/dsh-client-ui-primitives')
+      var jsx = jsxRuntime.jsx
+      var jsxs = jsxRuntime.jsxs
+      var useState = react.useState
+      var useMemo = react.useMemo
+      var useCallback = react.useCallback
+      var useEffect = react.useEffect
+      var useRef = react.useRef
+
+      var IconFolderOpenRegular = primitives.IconFolderOpenRegular
+      var IconSearchOutlineRegular = primitives.IconSearchOutlineRegular
+      var IconPlusOutlineRegular = primitives.IconPlusOutlineRegular
+      var IconChevronDownOutlineRegular = primitives.IconChevronDownOutlineRegular
+
+      // 纯逻辑层：直接内联（单文件插件无需打包器）。
+      var model = require('./lib/model.js')
+      var locales = require('./lib/locales.js')
+      var styles = require('./lib/styles.js')
+
+      var SESSION_STATE = model.SESSION_STATE
+
+      /**
+       * 折叠态（rail）只渲染一个搜索按钮：56px 宽塞不下列表。
+       * @param {object} props - 组件 props
+       * @returns {object} React 节点
+       */
+      function RailView(props) {
+        return jsxs('div', {
+          className: 'wsb-root wsb-rail',
+          children: [
+            jsx('div', { className: 'wsb-head', children: null }),
+            jsx('button', {
+              className: 'wsb-icon-btn',
+              'aria-label': props.t('action.search'),
+              onClick: function () { props.requestSearch() },
+              children: jsx(IconSearchOutlineRegular, { size: 18 }),
+            }),
+          ],
+        })
+      }
+
+      /**
+       * 状态槽：进行中 / 待回答 / 空闲。
+       * @param {string} state - SESSION_STATE 之一
+       * @param {string} title - 无障碍标签
+       * @returns {object} React 节点
+       */
+      function StatusSlot(state, title) {
+        if (state === SESSION_STATE.RUNNING) {
+          return jsx('span', { className: 'wsb-status wsb-status-running', title: title, 'aria-hidden': 'true' })
+        }
+        if (state === SESSION_STATE.PENDING) {
+          return jsx('span', { className: 'wsb-status wsb-status-pending', title: title, 'aria-hidden': 'true' })
+        }
+        return jsx('span', { className: 'wsb-status', title: title, 'aria-hidden': 'true' })
+      }
+
+      /**
+       * 一条会话行。骨架视图单行，时间线双行（标题 + 工作区/时间副行）。
+       * @param {object} props - 行 props
+       * @returns {object} React 节点
+       */
+      function SessionRow(props) {
+        var row = props.row
+        var twoLine = props.twoLine === true
+        var stateTitle = row.state === SESSION_STATE.RUNNING
+          ? props.t('state.running')
+          : row.state === SESSION_STATE.PENDING ? props.t('state.pending') : props.t('state.idle')
+        var trigger = props.getTriggerProps({
+          kind: 'session',
+          value: { sessionId: row.id, displayTitle: row.title },
+        })
+        var inner = twoLine
+          ? jsxs('div', { className: 'wsb-main', children: [
+              jsx('span', { className: 'wsb-title', title: row.title }, row.title),
+              jsxs('span', { className: 'wsb-sub', children: [
+                jsx('span', { className: 'wsb-sub-ws' }, row.workspaceTitle),
+                jsx('span', { className: 'wsb-sub-time' }, row.time),
+              ] }),
+            ] })
+          : jsxs(react.Fragment, { children: [
+              jsx('span', { className: 'wsb-title', title: row.title }, row.title),
+              jsx('span', { className: 'wsb-time' }, row.time),
+            ] })
+        return jsx('div', {
+          className: 'wsb-row' + (twoLine ? ' wsb-2l' : '') + (props.current ? ' wsb-current' : ''),
+          'data-row-key': 'session:' + row.id,
+          onClick: function (event) { props.open(row.id, event) },
+          onKeyDown: function (event) {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            props.open(row.id, event)
+          },
+          tabIndex: 0,
+          role: 'button',
+          ref: trigger.ref,
+          onContextMenu: trigger.onContextMenu,
+          onPointerDown: trigger.onPointerDown,
+          children: [
+            jsx(StatusSlot, { state: row.state, title: stateTitle }),
+            inner,
+          ],
+        })
+      }
+
+      /**
+       * 工作区分组头：文件夹 + 名称 + 计数 + 新建按钮。
+       * @param {object} props - 组 props
+       * @returns {object} React 节点
+       */
+      function GroupHead(props) {
+        var group = props.group
+        var countText = group.activeCount > 0
+          ? props.t('group.active', { n: group.activeCount, total: group.count })
+          : props.t('group.count', { n: group.count })
+        return jsxs('div', {
+          className: 'wsb-group-head',
+          'data-row-key': 'workspace:' + group.id,
+          onClick: function () { props.onOpen(group.id) },
+          children: [
+            jsx('span', { className: 'wsb-group-folder' }, jsx(IconFolderOpenRegular, { size: 14 })),
+            jsx('span', { className: 'wsb-group-name' }, group.title),
+            jsx('span', { className: 'wsb-group-count' }, countText),
+            jsx('span', { className: 'wsb-group-spacer' }),
+            jsx('button', {
+              className: 'wsb-group-add',
+              title: props.t('action.newSession'),
+              'aria-label': props.t('action.newSession'),
+              onClick: function (event) { event.stopPropagation(); props.onNewSession(group.id) },
+              children: jsx(IconPlusOutlineRegular, { size: 12 }),
+            }),
+          ],
+        })
+      }
+
+      /**
+       * 主视图组件：注册进 sidebar.workspaces。
+       * @param {object} props - slot 组合 props
+       * @returns {object} React 节点
+       */
+      function WorkspaceBoard(props) {
+        styles.installStyles(document)
+        var t = props.t
+
+        var viewState = useState('skeleton')
+        var view = viewState[0]
+        var setView = viewState[1]
+        var rangeState = useState('all')
+        var timeRange = rangeState[0]
+        var setTimeRange = rangeState[1]
+        var scopeState = useState(null)
+        var scopeId = scopeState[0]
+        var setScopeId = scopeState[1]
+        var menuState = useState(false)
+        var menuOpen = menuState[0]
+        var setMenuOpen = menuState[1]
+        var menuRef = useRef(null)
+        var searchState = useState(false)
+        var searchOpen = searchState[0]
+        var setSearchOpen = searchState[1]
+        var queryState = useState('')
+        var query = queryState[0]
+        var setQuery = queryState[1]
+        var resultsState = useState(null)
+        var results = resultsState[0]
+        var setResults = resultsState[1]
+        var searchInputRef = useRef(null)
+        var searchAbortRef = useRef(null)
+
+        var list = props.useSessions(function (state) { return state })
+        var statuses = props.useSessionStatus(function (state) { return state })
+        var workspaceSnapshot = props.useWorkspaces(function (state) { return state })
+        var panelInfo = props.usePanelInfo(function (info) { return info })
+        var now = Date.now()
+
+        var sessions = useMemo(function () {
+          var out = []
+          for (var id in list.byId) {
+            var row = list.byId[id]
+            out.push({
+              id: row.id,
+              title: row.title !== undefined && row.title !== '' ? row.title : row.displayTitle,
+              updatedAt: row.updatedAt,
+              origin: row.origin,
+              blank: row.blank,
+            })
+          }
+          return out
+        }, [list])
+
+        var workspaces = useMemo(function () {
+          return workspaceSnapshot.items.map(function (ws) {
+            return {
+              id: ws.workspaceId,
+              title: ws.title,
+              path: ws.path,
+              sessionIds: ws.sessionIds,
+            }
+          })
+        }, [workspaceSnapshot])
+
+        var statusFacts = useMemo(function () {
+          var out = {}
+          statuses.forEach(function (status, id) {
+            out[id] = {
+              running: status.running,
+              pendingKind: status.pendingInteraction === undefined ? undefined : status.pendingInteraction.kind,
+              completionUnread: status.completionUnread,
+            }
+          })
+          return out
+        }, [statuses])
+
+        var projected = useMemo(function () {
+          return model.projectRows({
+            sessions: sessions,
+            workspaces: workspaces,
+            statuses: statusFacts,
+            archivedIds: workspaceSnapshot.archivedSessionIds,
+            timeRange: timeRange,
+            now: now,
+          })
+        }, [sessions, workspaces, statusFacts, workspaceSnapshot.archivedSessionIds, timeRange, now])
+
+        var groups = useMemo(function () {
+          return model.deriveSkeleton(workspaces, projected.byWorkspace)
+        }, [workspaces, projected])
+
+        var segments = useMemo(function () {
+          var rows = scopeId === null
+            ? projected.rows
+            : projected.rows.filter(function (r) { return r.workspaceId === scopeId })
+          return model.deriveTimeline(rows)
+        }, [projected, scopeId])
+
+        var rangeCounts = useMemo(function () {
+          return model.countByRange(sessions, workspaceSnapshot.archivedSessionIds, now)
+        }, [sessions, workspaceSnapshot.archivedSessionIds, now])
+
+        var workspaceCounts = useMemo(function () {
+          return model.countByWorkspace(
+            sessions, workspaces, workspaceSnapshot.archivedSessionIds, timeRange, now,
+          )
+        }, [sessions, workspaces, workspaceSnapshot.archivedSessionIds, timeRange, now])
+
+        var currentId = useMemo(function () {
+          if (panelInfo.activePanelId !== null) return undefined
+          for (var id in list.byId) {
+            if ((list.byId[id].retainedBy.mainView ?? 0) > 0) return id
+          }
+          return undefined
+        }, [list, panelInfo])
+
+        var navigation = props.navigation
+        var open = useCallback(function (sessionId) {
+          navigation.openSession(sessionId)
+        }, [navigation])
+        var startSession = useCallback(function (workspaceId) {
+          navigation.startSession(workspaceId)
+        }, [navigation])
+
+        // 搜索：250ms 防抖，超过一次的结果被新的查询取代
+        useEffect(function () {
+          if (!searchOpen) return undefined
+          var timer = setTimeout(function () {
+            var trimmed = query.trim()
+            if (trimmed === '') {
+              setResults(null)
+              return
+            }
+            if (searchAbortRef.current !== null) searchAbortRef.current.abort()
+            var abort = new AbortController()
+            searchAbortRef.current = abort
+            props.sessions.search(trimmed, abort.signal).then(function (result) {
+              if (abort.signal.aborted) return
+              if (!result.ok) { setResults({ items: [], hasMore: false, failed: true }); return }
+              setResults({ items: result.value.items, hasMore: result.value.hasMore, failed: false })
+            }).catch(function () {
+              if (abort.signal.aborted) return
+              setResults({ items: [], hasMore: false, failed: true })
+            })
+          }, 250)
+          return function () { clearTimeout(timer) }
+        }, [query, searchOpen, props.sessions])
+
+        // 打开搜索时聚焦输入框
+        useEffect(function () {
+          if (!searchOpen) return
+          if (searchInputRef.current !== null) searchInputRef.current.focus()
+        }, [searchOpen])
+
+        // 点外面关菜单
+        useEffect(function () {
+          if (!menuOpen) return undefined
+          var onDown = function (event) {
+            if (menuRef.current !== null && menuRef.current.contains(event.target)) return
+            setMenuOpen(false)
+          }
+          document.addEventListener('pointerdown', onDown, true)
+          return function () { document.removeEventListener('pointerdown', onDown, true) }
+        }, [menuOpen])
+
+        var scopeName = scopeId === null
+          ? t('scope.all')
+          : (workspaces.find(function (ws) { return ws.id === scopeId }) || { title: t('scope.all') }).title
+
+        var totalCount = scopeId === null ? rangeCounts.all : (workspaceCounts.get(scopeId) ?? 0)
+
+        if (!props.wide) {
+          return jsx(RailView, { t: t, requestSearch: props.requestSearch })
+        }
+
+        var menu = null
+        if (menuOpen) {
+          var rangeItems = model.TIME_RANGES_ORDER.map(function (key) {
+            var def = model.TIME_RANGES[key]
+            return jsx('button', {
+              key: key,
+              className: 'wsb-range' + (timeRange === key ? ' is-on' : ''),
+              onClick: function () { setTimeRange(key) },
+              children: [
+                jsx('span', { key: 'label' }, t('range.' + def.labelKey)),
+                jsx('span', { key: 'n', className: 'wsb-range-n' }, String(rangeCounts[key] ?? 0)),
+              ],
+            })
+          })
+          var wsItems = workspaces.map(function (ws) {
+            var n = workspaceCounts.get(ws.id) ?? 0
+            return jsxs('div', {
+              key: ws.id,
+              className: 'wsb-menu-item' + (scopeId === ws.id ? ' is-on' : ''),
+              onClick: function () { setScopeId(ws.id); setView('timeline'); setMenuOpen(false) },
+              children: [
+                jsx('span', { key: 'ico', className: 'wsb-menu-ico' }, jsx(IconFolderOpenRegular, { size: 14 })),
+                jsx('span', { key: 'name', className: 'wsb-menu-name' }, ws.title),
+                jsx('span', { key: 'n', className: 'wsb-menu-n' }, String(n)),
+                jsx('button', {
+                  key: 'add',
+                  className: 'wsb-menu-add',
+                  title: t('action.newSession'),
+                  'aria-label': t('action.newSession'),
+                  onClick: function (event) { event.stopPropagation(); startSession(ws.id); setMenuOpen(false) },
+                  children: jsx(IconPlusOutlineRegular, { size: 12 }),
+                }),
+              ],
+            })
+          })
+          menu = jsxs('div', {
+            ref: menuRef,
+            className: 'wsb-menu',
+            role: 'menu',
+            children: [
+              jsx('div', { key: 'label', className: 'wsb-menu-label' }, t('menu.range')),
+              jsxs('div', { key: 'ranges', className: 'wsb-ranges' }, rangeItems),
+              jsx('div', { key: 'sep1', className: 'wsb-menu-sep' }),
+              jsx('div', { key: 'label2', className: 'wsb-menu-label' }, t('menu.workspaces')),
+              jsxs('div', {
+                key: 'all',
+                className: 'wsb-menu-item' + (scopeId === null ? ' is-on' : ''),
+                onClick: function () { setScopeId(null); setView('skeleton'); setMenuOpen(false) },
+                children: [
+                  jsx('span', { key: 'ico', className: 'wsb-menu-ico' }),
+                  jsx('span', { key: 'name', className: 'wsb-menu-name' }, t('menu.all')),
+                  jsx('span', { key: 'n', className: 'wsb-menu-n' }, String(rangeCounts.all)),
+                ],
+              }),
+              wsItems,
+            ],
+          })
+        }
+
+        var body = null
+        if (view === 'skeleton' && scopeId === null) {
+          body = groups.map(function (group) {
+            return jsxs('div', { key: group.id, className: 'wsb-group', children: [
+              jsx(GroupHead, {
+                key: 'head',
+                group: group,
+                t: t,
+                onOpen: function (id) { setScopeId(id); setView('timeline') },
+                onNewSession: startSession,
+              }),
+              group.rows.map(function (row) {
+                return jsx(SessionRow, {
+                  key: row.id,
+                  row: row,
+                  twoLine: false,
+                  current: row.id === currentId,
+                  open: open,
+                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  t: t,
+                })
+              }),
+            ] })
+          })
+        } else {
+          body = segments.map(function (segment) {
+            return jsxs(react.Fragment, { key: segment.bucket, children: [
+              jsxs('div', { key: 'd', className: 'wsb-divider', children: [
+                jsx('span', { key: 'l', className: 'wsb-divider-label' }, segment.title),
+                jsx('i', { key: 'r', className: 'wsb-divider-line' }),
+              ] }),
+              segment.rows.map(function (row) {
+                return jsx(SessionRow, {
+                  key: row.id,
+                  row: row,
+                  twoLine: true,
+                  current: row.id === currentId,
+                  open: open,
+                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  t: t,
+                })
+              }),
+            ] })
+          })
+        }
+
+        var empty = body.length === 0
+        if (empty) {
+          body = jsxs('div', { className: 'wsb-empty', children: [
+            jsx('div', { key: 't', className: 'wsb-empty-title' }, t('empty.title')),
+            jsx('div', { key: 'h', className: 'wsb-empty-hint' }, t('empty.hint')),
+            jsx('button', {
+              key: 'b',
+              className: 'wsb-empty-btn',
+              onClick: function () {
+                var first = workspaces[0]
+                if (first !== undefined) startSession(first.id)
+              },
+              children: t('empty.button'),
+            }),
+          ] })
+        }
+
+        var searchBar = null
+        if (searchOpen) {
+          searchBar = jsxs('div', { className: 'wsb-search', children: [
+            jsx(IconSearchOutlineRegular, { key: 'i', size: 12 }),
+            jsx('input', {
+              key: 'input',
+              ref: searchInputRef,
+              className: 'wsb-search-input',
+              type: 'text',
+              placeholder: t('action.search'),
+              maxLength: 500,
+              value: query,
+              onChange: function (event) { setQuery(event.target.value) },
+              onKeyDown: function (event) {
+                if (event.key !== 'Escape') return
+                setQuery('')
+                setSearchOpen(false)
+              },
+            }),
+            jsx('button', {
+              key: 'close',
+              className: 'wsb-icon-btn',
+              'aria-label': t('action.search'),
+              onClick: function () { setQuery(''); setSearchOpen(false) },
+              children: jsx(IconSearchOutlineRegular, { size: 11 }),
+            }),
+          ] })
+        }
+
+        var listContent = body
+        if (searchOpen && results !== null) {
+          listContent = results.items.length === 0
+            ? jsx('div', { className: 'wsb-empty' }, jsx('div', { className: 'wsb-empty-title' }, t('search.empty')))
+            : results.items.map(function (item) {
+                var meta = list.byId[item.sessionId]
+                var title = meta !== undefined && meta.title ? meta.title : item.sessionId
+                return jsx(SessionRow, {
+                  key: item.sessionId,
+                  row: {
+                    id: item.sessionId,
+                    title: title,
+                    updatedAt: meta !== undefined ? meta.updatedAt : now,
+                    state: SESSION_STATE.IDLE,
+                    workspaceTitle: '',
+                    time: '',
+                  },
+                  twoLine: true,
+                  current: false,
+                  open: open,
+                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  t: t,
+                })
+              })
+        }
+
+        return jsxs('div', { className: 'wsb-root', children: [
+          jsxs('div', { className: 'wsb-head', children: [
+            jsx('span', { key: 'label', className: 'wsb-head-label' }, t('section.sessions')),
+            jsx('button', {
+              key: 'count',
+              className: 'wsb-head-count',
+              title: t('scope.count', { n: rangeCounts.all }),
+              onClick: function () { setScopeId(null); setView('timeline') },
+              children: String(rangeCounts.all),
+            }),
+            jsx('button', {
+              key: 'scope',
+              className: 'wsb-scope',
+              'aria-haspopup': 'menu',
+              'aria-expanded': menuOpen,
+              onClick: function () { setMenuOpen(function (v) { return !v }) },
+              children: [
+                jsx('span', { key: 't', className: 'wsb-scope-text' }, scopeName),
+                jsx(IconChevronDownOutlineRegular, { key: 'i', size: 11 }),
+              ],
+            }),
+            jsx('span', { key: 'spacer', className: 'wsb-head-spacer' }),
+            jsx('button', {
+              key: 'search',
+              className: 'wsb-icon-btn',
+              'aria-label': t('action.search'),
+              onClick: function () { props.requestSearch() },
+              children: jsx(IconSearchOutlineRegular, { size: 14 }),
+            }),
+          ] }),
+          searchBar,
+          jsxs('div', { className: 'wsb-list' }, listContent),
+          menu,
+        ] })
+      }
+
+      /**
+       * 插件入口：注册 slot 条目。
+       * @param {object} ctx - 客户端根 Context
+       */
+      function apply(ctx) {
+        ctx.effect(function () {
+          return ctx.locale.register(NS, { zh: locales.zh, en: locales.en })
+        }, 'workspace-board: 字典')
+
+        var navigation = ctx.get('uiWorkspace')
+        var sessions = ctx.get('sessions')
+
+        ctx.effect(function () {
+          return ctx.slots.inject('sidebar.workspaces', function () {
+            return ctx.slots.register({
+              name: 'sidebar.workspaces',
+              // priority 数值最小者渲染；出厂是 0，-1 压过它。
+              priority: -1,
+              // 刻意不声明 children：出厂条目已声明那 5 个子槽，重复声明会抛错。
+              locale: NS,
+              inject: function () {
+                return {
+                  navigation: navigation,
+                  sessions: sessions,
+                  requestSearch: function () { setSearchOpen(true) },
+                }
+              },
+            }, WorkspaceBoard)
+          })
+        }, 'workspace-board: 接管侧栏会话区段')
+      }
+
+      exports.apply = apply
+      exports.inject = ['slots', 'locale', 'shortcuts', 'sessions', 'uiWorkspace']
+      return module.exports
+    },
+  })
+})()

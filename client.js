@@ -1,0 +1,1419 @@
+// 由 build.mjs 自动生成 —— 源文件在 client.src.js 与 lib/，改源码后重新构建。
+// 会话面板（dsh-workspace-board）——Web GUI 客户端半身。
+//
+// 手写 ModuleLoader 客户端，与 dsh-main-model-pool / dsh-auto-vision-bridge 同范式：
+// dsh.client.platform = "web" + exports.apply / exports.inject。
+//
+// 本插件接管侧栏的 `sidebar.workspaces` 区段（single slot），用 priority = -1
+// 压过出厂 ui-workspace 的 WorkspaceBrowser（出厂未传 priority，缺省 0；
+// slot 的 priority 升序、数值最小者渲染，见 ui-slots/src/index.ts:1275/1356
+// 与 ui-renderer/src/client/scoped-slots.tsx:1439）。
+//
+// 接管后的取舍（重要）：
+//   · 本条目**不声明** children —— 出厂条目已声明那 5 个子槽，重复声明会让
+//     ui-workspace 的 register 抛错并拖垮整个 boot（ui-slots/src/index.ts:1318）。
+//     代价是拿不到 renderSlot('sidebar.workspaces.session.row.action') 等子槽，
+//     出厂注册的置顶/归档悬停按钮会变成不渲染的孤儿条目。本插件自己实现行内按钮。
+//   · 右键菜单**不受影响**：出厂的贡献端注册在 ctx.contextMenus 上（插件级），
+//     本插件在行上调用 getTriggerProps 即可复用置顶/重命名/分叉/归档/复制 ID。
+//   · 服务级能力（打开会话、新建会话、归档/置顶、快捷键）全部走 ctx.get('uiWorkspace')，
+//     不重写。
+(function () {
+  var NS = 'workspaceBoard'
+
+  window.__ModuleLoader__.load({
+    id: 'dsh-workspace-board',
+    factory: function (require) {
+      var module = { exports: {} }
+      var exports = module.exports
+      Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
+      var jsxRuntime = require('react/jsx-runtime')
+      var react = require('react')
+      var primitives = require('@deepseek-ai/dsh-client-ui-primitives')
+      var jsx = jsxRuntime.jsx
+      var jsxs = jsxRuntime.jsxs
+      var useState = react.useState
+      var useMemo = react.useMemo
+      var useCallback = react.useCallback
+      var useEffect = react.useEffect
+      var useRef = react.useRef
+
+      var IconFolderOpenRegular = primitives.IconFolderOpenRegular
+      var IconSearchOutlineRegular = primitives.IconSearchOutlineRegular
+      var IconPlusOutlineRegular = primitives.IconPlusOutlineRegular
+      var IconChevronDownOutlineRegular = primitives.IconChevronDownOutlineRegular
+
+      // 纯逻辑层：由 build.mjs 从 lib/ 内联（客户端 require 不支持相对路径）。
+  var model = (function () {
+/**
+ * 会话面板（dsh-workspace-board）——纯逻辑层。
+ *
+ * 这里只做数据投影：把 Host 的会话列表 + 工作区注册表 + 状态表，
+ * 投影成三种视图所需的行模型。不含 React、不含 DOM、不含 Host 调用。
+ *
+ * 视图三种：
+ *   skeleton —— 每个工作区一组，组内「全部进行中/待回答 + 最近 1 条空闲」
+ *   timeline —— 跨工作区的单条时间线，按最近活跃倒序
+ *   filtered —— 单个工作区的全部会话（与 timeline 同构，只是过滤）
+ */
+
+// ---------------------------------------------------------------------------
+// 类型
+// ---------------------------------------------------------------------------
+
+/**
+ * 一条会话的展示事实（与 Host 的 SessionSummary 对齐，只取本插件用到的字段）。
+ * @typedef {object} SessionFact
+ * @property {string} id - 会话标识
+ * @property {string} title - 展示标题（空串表示未命名）
+ * @property {number} updatedAt - 最后活跃时间（epoch ms）
+ * @property {string} [cwd] - 会话工作目录
+ * @property {boolean} blank - 是否是「新会话」占位
+ * @property {string} [origin] - 来源；'subagent' 的会话不进入列表
+ */
+
+/**
+ * 一个工作区的展示事实。
+ * @typedef {object} WorkspaceFact
+ * @property {string} id - 工作区标识
+ * @property {string} title - 展示标题
+ * @property {string} path - 主机目录路径
+ * @property {readonly string[]} sessionIds - 归属会话（Host 顺序）
+ */
+
+/**
+ * 一个会话的实时状态。
+ * @typedef {object} StatusFact
+ * @property {boolean} [running] - 是否在跑
+ * @property {string} [pendingKind] - 待你处理的交互类型
+ * @property {boolean} [completionUnread] - 是否有未读完成提醒
+ */
+
+/** 三种状态的展示语义。 */
+const SESSION_STATE = {
+  /** 空闲：不画任何标记。 */
+  IDLE: 'idle',
+  /** 进行中：同心环。 */
+  RUNNING: 'running',
+  /** 待回答：实心点 + 柔光。 */
+  PENDING: 'pending',
+}
+
+/** 待你处理的交互类型白名单（与出厂 tree.ts 的 visiblePendingKind 一致）。 */
+const PENDING_KINDS = new Set(['approval', 'plan-review', 'question'])
+
+/** 时间范围筛选项。labelKey 是字典键的后半段（'range.' + labelKey）。 */
+const TIME_RANGES = {
+  all: { id: 'all', labelKey: 'all' },
+  today: { id: 'today', labelKey: 'today' },
+  week: { id: 'week', labelKey: 'week' },
+  month: { id: 'month', labelKey: 'month' },
+  older: { id: 'older', labelKey: 'older' },
+}
+
+/** 时间范围的固定顺序（菜单里 3 列两行）。 */
+const TIME_RANGES_ORDER = ['all', 'today', 'week', 'month', 'older']
+
+/** 时间线分段标题。 */
+const TIMELINE_BUCKETS = {
+  today: '今天',
+  yesterday: '昨天',
+  week: '本周',
+  month: '本月',
+  older: '更早',
+}
+
+// ---------------------------------------------------------------------------
+// 纯函数：状态与时间
+// ---------------------------------------------------------------------------
+
+/**
+ * 判定一条会话的展示状态。待回答优先于进行中。
+ * @param {StatusFact | undefined} status - 实时状态
+ * @returns {string} SESSION_STATE 之一
+ */
+function sessionState(status) {
+  if (status === undefined || status === null) return SESSION_STATE.IDLE
+  if (typeof status.pendingKind === 'string' && PENDING_KINDS.has(status.pendingKind)) {
+    return SESSION_STATE.PENDING
+  }
+  if (status.running === true) return SESSION_STATE.RUNNING
+  return SESSION_STATE.IDLE
+}
+
+/**
+ * 一天的开头（epoch ms）。本地时区。
+ * @param {number} at - 参考时刻
+ * @returns {number} 当天 00:00 的 epoch ms
+ */
+function startOfDay(at) {
+  const d = new Date(at)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+}
+
+/**
+ * 判定一个时间戳落在哪个时间范围。
+ * @param {number} at - 时间戳
+ * @param {string} range - TIME_RANGES 的键
+ * @param {number} now - 当前时间
+ * @returns {boolean} 是否落在范围内
+ */
+function inTimeRange(at, range, now) {
+  const day = startOfDay(now)
+  switch (range) {
+    case 'today': return at >= day
+    case 'week': return at >= day - 6 * 86400000
+    case 'month': return at >= day - 29 * 86400000
+    case 'older': return at < day - 29 * 86400000
+    default: return true
+  }
+}
+
+/**
+ * 判定时间戳属于哪个时间线分段。
+ * @param {number} at - 时间戳
+ * @param {number} now - 当前时间
+ * @returns {string} TIMELINE_BUCKETS 的键
+ */
+function timelineBucket(at, now) {
+  const day = startOfDay(now)
+  if (at >= day) return 'today'
+  if (at >= day - 86400000) return 'yesterday'
+  if (at >= day - 6 * 86400000) return 'week'
+  if (at >= day - 29 * 86400000) return 'month'
+  return 'older'
+}
+
+/**
+ * 相对时间文案（与 DSH 出厂 relativeTime 的分档一致：现在/分钟/小时/天/月/年）。
+ * @param {number} at - 时间戳
+ * @param {number} now - 当前时间
+ * @returns {string} 相对时间文案
+ */
+function relativeTimeText(at, now) {
+  const MIN = 60000
+  const HOUR = 3600000
+  const DAY = 86400000
+  const diff = Math.max(0, now - at)
+  if (diff < MIN) return '刚刚'
+  if (diff < HOUR) return `${Math.floor(diff / MIN)} 分钟`
+  if (diff < DAY) return `${Math.floor(diff / HOUR)} 小时`
+  if (diff < 30 * DAY) return `${Math.floor(diff / DAY)} 天`
+  if (diff < 365 * DAY) return `${Math.floor(diff / (30 * DAY))} 个月`
+  return `${Math.floor(diff / (365 * DAY))} 年`
+}
+
+// ---------------------------------------------------------------------------
+// 纯函数：投影
+// ---------------------------------------------------------------------------
+
+/**
+ * 把会话列表 + 工作区 + 状态表摊平成一份带工作区归属的行集合。
+ * @param {object} input - 输入
+ * @param {readonly SessionFact[]} input.sessions - 全部会话事实
+ * @param {readonly WorkspaceFact[]} input.workspaces - 全部工作区事实
+ * @param {Record<string, StatusFact>} input.statuses - 会话状态表
+ * @param {readonly string[]} input.archivedIds - 已归档会话标识
+ * @param {string} input.timeRange - 选中的时间范围
+ * @param {number} input.now - 当前时间
+ * @returns {{ rows: object[], byWorkspace: Map<string, object[]>, ungrouped: object[] }}
+ */
+function projectRows(input) {
+  const { sessions, workspaces, statuses = {}, archivedIds = [], timeRange = 'all', now } = input
+  const archived = new Set(archivedIds)
+  const owner = new Map()
+  for (const ws of workspaces) {
+    for (const id of ws.sessionIds) owner.set(id, ws)
+  }
+  const rows = []
+  const byWorkspace = new Map()
+  const ungrouped = []
+  for (const ws of workspaces) byWorkspace.set(ws.id, [])
+  for (const session of sessions) {
+    if (session.origin === 'subagent') continue
+    if (archived.has(session.id)) continue
+    if (!inTimeRange(session.updatedAt, timeRange, now)) continue
+    const ws = owner.get(session.id)
+    const row = {
+      id: session.id,
+      title: session.title ?? '',
+      updatedAt: session.updatedAt,
+      state: sessionState(statuses[session.id]),
+      workspaceId: ws === undefined ? undefined : ws.id,
+      workspaceTitle: ws === undefined ? '' : ws.title,
+      time: relativeTimeText(session.updatedAt, now),
+      bucket: timelineBucket(session.updatedAt, now),
+    }
+    rows.push(row)
+    if (ws === undefined) ungrouped.push(row)
+    else byWorkspace.get(ws.id).push(row)
+  }
+  rows.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1))
+  return { rows, byWorkspace, ungrouped }
+}
+
+/**
+ * 骨架视图：每个工作区一组，组内「全部进行中/待回答 + 最近 1 条空闲」。
+ * 有进行中的组排在前面，其余按组内最新活跃时间倒序。
+ * @param {readonly WorkspaceFact[]} workspaces - 全部工作区事实
+ * @param {Map<string, object[]>} byWorkspace - 按工作区分好的行
+ * @returns {object[]} 组模型数组
+ */
+function deriveSkeleton(workspaces, byWorkspace) {
+  const groups = []
+  for (const ws of workspaces) {
+    const rows = byWorkspace.get(ws.id) ?? []
+    if (rows.length === 0) continue
+    const active = rows.filter(r => r.state !== SESSION_STATE.IDLE)
+    const idle = rows.filter(r => r.state === SESSION_STATE.IDLE).slice(0, 1)
+    groups.push({
+      id: ws.id,
+      title: ws.title,
+      path: ws.path,
+      count: rows.length,
+      activeCount: active.length,
+      rows: [...active, ...idle].sort((a, b) => {
+        const rank = r => (r.state === SESSION_STATE.PENDING ? 0 : r.state === SESSION_STATE.RUNNING ? 1 : 2)
+        return rank(a) - rank(b) || b.updatedAt - a.updatedAt
+      }),
+    })
+  }
+  groups.sort((a, b) => {
+    const ra = a.activeCount > 0 ? 1 : 0
+    const rb = b.activeCount > 0 ? 1 : 0
+    if (ra !== rb) return rb - ra
+    const ta = a.rows[0]?.updatedAt ?? 0
+    const tb = b.rows[0]?.updatedAt ?? 0
+    return tb - ta
+  })
+  return groups
+}
+
+/**
+ * 时间线视图：跨工作区的单条列表，按分段标题切段。
+ * @param {readonly object[]} rows - 已按时间倒序的行
+ * @returns {Array<{ bucket: string, title: string, rows: object[] }>}
+ */
+function deriveTimeline(rows) {
+  const segments = []
+  let current = null
+  for (const row of rows) {
+    if (current === null || current.bucket !== row.bucket) {
+      current = { bucket: row.bucket, title: TIMELINE_BUCKETS[row.bucket] ?? '', rows: [] }
+      segments.push(current)
+    }
+    current.rows.push(row)
+  }
+  return segments
+}
+
+/**
+ * 统计各时间范围内的会话条数（菜单里显示）。
+ * @param {readonly SessionFact[]} sessions - 全部会话事实
+ * @param {readonly string[]} archivedIds - 已归档会话标识
+ * @param {number} now - 当前时间
+ * @returns {Record<string, number>} 范围键 → 条数
+ */
+function countByRange(sessions, archivedIds, now) {
+  const archived = new Set(archivedIds)
+  const counts = { all: 0, today: 0, week: 0, month: 0, older: 0 }
+  for (const session of sessions) {
+    if (session.origin === 'subagent') continue
+    if (archived.has(session.id)) continue
+    counts.all += 1
+    if (inTimeRange(session.updatedAt, 'today', now)) counts.today += 1
+    if (inTimeRange(session.updatedAt, 'week', now)) counts.week += 1
+    if (inTimeRange(session.updatedAt, 'month', now)) counts.month += 1
+    if (inTimeRange(session.updatedAt, 'older', now)) counts.older += 1
+  }
+  return counts
+}
+
+/**
+ * 统计每个工作区的会话条数（菜单里显示，随时间范围变化）。
+ * @param {readonly SessionFact[]} sessions - 全部会话事实
+ * @param {readonly WorkspaceFact[]} workspaces - 全部工作区事实
+ * @param {readonly string[]} archivedIds - 已归档会话标识
+ * @param {string} timeRange - 选中的时间范围
+ * @param {number} now - 当前时间
+ * @returns {Map<string, number>} 工作区 id → 条数
+ */
+function countByWorkspace(sessions, workspaces, archivedIds, timeRange, now) {
+  const archived = new Set(archivedIds)
+  const owner = new Map()
+  for (const ws of workspaces) {
+    for (const id of ws.sessionIds) owner.set(id, ws.id)
+  }
+  const counts = new Map(workspaces.map(ws => [ws.id, 0]))
+  for (const session of sessions) {
+    if (session.origin === 'subagent') continue
+    if (archived.has(session.id)) continue
+    if (!inTimeRange(session.updatedAt, timeRange, now)) continue
+    const wsId = owner.get(session.id)
+    if (wsId !== undefined) counts.set(wsId, (counts.get(wsId) ?? 0) + 1)
+  }
+  return counts
+}
+
+    return { SESSION_STATE, TIME_RANGES, TIME_RANGES_ORDER, TIMELINE_BUCKETS, sessionState, startOfDay, inTimeRange, timelineBucket, relativeTimeText, projectRows, deriveSkeleton, deriveTimeline, countByRange, countByWorkspace }
+  })()
+
+  var locales = (function () {
+/**
+ * 客户端字典。类型化注册强制 zh 与 en 两门基线语（LOCALE_IDS = ['zh','en']）。
+ * 键集以 zh 为真源。
+ */
+
+/** 简体中文词典（键集真源）。 */
+const zh = {
+  'section.sessions': '会话',
+  'scope.all': '全部工作区',
+  'scope.count': '{n} 个会话',
+  'menu.range': '时间范围',
+  'menu.workspaces': '工作区',
+  'menu.all': '全部工作区',
+  'range.all': '全部',
+  'range.today': '今天',
+  'range.week': '7天',
+  'range.month': '30天',
+  'range.older': '更早',
+  'group.count': '{n}',
+  'group.active': '{n} · {total}',
+  'action.newSession': '在该工作区新建会话',
+  'action.openMenu': '工作区与时间范围',
+  'action.search': '搜索会话',
+  'empty.title': '还没有会话',
+  'empty.hint': '在工作区里开一个，会立刻出现在这条时间线上',
+  'empty.button': '新建会话',
+  'loading': '正在读取会话…',
+  'search.empty': '没有匹配的会话',
+  'state.running': '进行中',
+  'state.pending': '等你处理',
+  'state.idle': '空闲',
+}
+
+/** 英文词典。 */
+const en = {
+  'section.sessions': 'Sessions',
+  'scope.all': 'All workspaces',
+  'scope.count': '{n} sessions',
+  'menu.range': 'Time range',
+  'menu.workspaces': 'Workspaces',
+  'menu.all': 'All workspaces',
+  'range.all': 'All',
+  'range.today': 'Today',
+  'range.week': '7d',
+  'range.month': '30d',
+  'range.older': 'Older',
+  'group.count': '{n}',
+  'group.active': '{n} · {total}',
+  'action.newSession': 'New session in this workspace',
+  'action.openMenu': 'Workspaces and time range',
+  'action.search': 'Search sessions',
+  'empty.title': 'No sessions yet',
+  'empty.hint': 'Start one in a workspace and it lands on this timeline',
+  'empty.button': 'New session',
+  'loading': 'Loading sessions…',
+  'search.empty': 'No matching session',
+  'state.running': 'Running',
+  'state.pending': 'Needs you',
+  'state.idle': 'Idle',
+}
+
+/** 字典命名空间。 */
+const NS = 'workspaceBoard'
+
+    return { zh, en, NS }
+  })()
+
+  var styles = (function () {
+/**
+ * 客户端样式表（一次注入 document.head）。
+ *
+ * 尺寸全部照 DSH 出厂基线：侧栏 280px、会话行 32px、标题 14/20、
+ * 时间 10/16、行圆角 12px、左右内距 12/8。
+ */
+
+/** 样式文本。 */
+const CSS = `
+.wsb-root {
+  --wsb-row-height: 32px;
+  --wsb-row-radius: var(--dsw-radius-md);
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  color: var(--dsw-alias-label-primary);
+}
+.wsb-root:not(.wsb-rail) { flex: none; max-height: 100cqh; }
+
+/* ---- 区段头：会话 N · 全部工作区 ▾ ---- */
+.wsb-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding-left: var(--dsh-sidebar-row-padding);
+  box-sizing: border-box;
+}
+.wsb-head-label {
+  flex: none;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.wsb-head-count {
+  flex: none;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 1px 4px;
+  margin-left: -2px;
+  border-radius: 4px;
+  font-family: inherit;
+}
+.wsb-head-count:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+.wsb-scope {
+  flex: none;
+  min-width: 0;
+  max-width: 120px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: 500 11.5px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.wsb-scope:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.wsb-scope-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wsb-scope svg { flex: none; transition: transform 120ms var(--ds-ease-in-out); }
+.wsb-scope[aria-expanded="true"] svg { transform: rotate(180deg); }
+.wsb-head-spacer { flex: 1; }
+.wsb-icon-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.wsb-icon-btn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* ---- 列表区 ---- */
+.wsb-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
+.wsb-root:not(.wsb-rail) .wsb-list {
+  display: block;
+  overflow-y: auto;
+  padding-bottom: 12px;
+}
+
+/* ---- 工作区分组（骨架视图） ---- */
+.wsb-group { padding-top: 12px; }
+.wsb-group:first-child { padding-top: 4px; }
+.wsb-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--dsh-sidebar-label-gap);
+  height: 30px;
+  padding: 0 8px;
+  padding-inline-start: var(--dsh-sidebar-row-padding);
+  border-radius: var(--wsb-row-radius);
+  cursor: pointer;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wsb-group-head:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.wsb-group-folder { flex: none; display: inline-flex; align-items: center; }
+.wsb-group-name {
+  flex: none;
+  max-width: 55%;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsb-group-count {
+  flex: none;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.wsb-group-spacer { flex: 1; }
+.wsb-group-add {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  opacity: 0;
+}
+.wsb-group-head:hover .wsb-group-add { opacity: 1; }
+.wsb-group-add:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* ---- 会话行 ---- */
+.wsb-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  height: var(--wsb-row-height);
+  padding: 0 8px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset) + var(--ds-workspace-indent, 0px));
+  margin-inline: 4px;
+  border-radius: var(--wsb-row-radius);
+  box-sizing: border-box;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+@media (hover: hover) {
+  .wsb-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.wsb-row.wsb-current { background: var(--dsw-alias-interactive-bg-hover); }
+.wsb-row.wsb-2l { height: 42px; align-items: center; }
+.wsb-status {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+.wsb-status-running::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.2px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  box-sizing: border-box;
+  opacity: 0.38;
+  animation: wsb-breathe 1.8s ease-in-out infinite;
+}
+.wsb-status-running::after {
+  content: '';
+  position: absolute;
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+}
+.wsb-status-pending::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dsw-static-amber-500);
+  box-shadow: 0 0 4px 1px color-mix(in srgb, var(--dsw-static-amber-500) 55%, transparent);
+  animation: wsb-pulse 2.2s ease-in-out infinite;
+}
+@keyframes wsb-breathe {
+  0%, 100% { opacity: 0.28; }
+  50% { opacity: 0.55; }
+}
+@keyframes wsb-pulse {
+  0%, 100% { box-shadow: 0 0 4px 1px color-mix(in srgb, var(--dsw-static-amber-500) 45%, transparent); }
+  50% { box-shadow: 0 0 6px 1.5px color-mix(in srgb, var(--dsw-static-amber-500) 60%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wsb-status-running::before,
+  .wsb-status-pending::before { animation: none; }
+}
+.wsb-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.wsb-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  line-height: 20px;
+}
+.wsb-row.wsb-2l .wsb-title { font-size: 13.5px; line-height: 17px; }
+.wsb-row.wsb-current .wsb-title { font-weight: 590; }
+.wsb-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wsb-sub-ws {
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsb-sub-time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.wsb-time {
+  flex: none;
+  min-width: 42px;
+  text-align: right;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---- 时间线分段标题 ---- */
+.wsb-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding: 0 8px;
+  padding-inline-start: var(--dsh-sidebar-row-padding);
+}
+.wsb-divider-label {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wsb-divider-line { flex: 1; height: 1px; background: var(--dsw-alias-border-l2); }
+
+/* ---- 空态 ---- */
+.wsb-empty { padding: 56px 28px; text-align: center; }
+.wsb-empty-title {
+  font-size: 12.5px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+.wsb-empty-hint {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wsb-empty-btn {
+  margin-top: 12px;
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-on-color);
+  font: 500 11.5px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* ---- 搜索框 ---- */
+.wsb-search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  margin: 0 8px 4px;
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-default);
+  color: var(--dsw-alias-label-tertiary);
+}
+.wsb-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: 400 12.5px/1 inherit;
+  font-family: inherit;
+}
+.wsb-search-input::placeholder { color: var(--dsw-alias-label-tertiary); }
+
+/* ---- 下拉菜单 ---- */
+.wsb-menu {
+  position: absolute;
+  top: 36px;
+  left: 8px;
+  right: 8px;
+  z-index: 20;
+  padding: 4px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: 0 0 0 1px var(--dsw-alias-border-l2), 0 12px 28px rgba(0, 0, 0, 0.14);
+}
+.wsb-menu-label {
+  padding: 4px 6px 5px;
+  font-size: 10.5px;
+  line-height: 15px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wsb-ranges {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 0 0 4px;
+}
+.wsb-range {
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font: 500 10.5px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wsb-range:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent); }
+.wsb-range.is-on { background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-on-color); }
+.wsb-range-n { font-style: normal; font-size: 9.5px; opacity: 0.6; font-variant-numeric: tabular-nums; }
+.wsb-menu-sep { height: 1px; margin: 4px; background: var(--dsw-alias-border-l2); }
+.wsb-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.wsb-menu-item:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent); }
+.wsb-menu-item.is-on { background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent); }
+.wsb-menu-ico { flex: none; width: 16px; height: 16px; display: inline-flex; align-items: center; color: var(--dsw-alias-label-tertiary); }
+.wsb-menu-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsb-menu-n {
+  flex: none;
+  font-size: 10px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.wsb-menu-add {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.wsb-menu-add:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+`
+
+/**
+ * 把样式表注入文档（幂等）。
+ * @param {Document} doc - 目标文档
+ */
+function installStyles(doc) {
+  const id = 'dsh-workspace-board-styles'
+  if (doc.getElementById(id) !== null) return
+  const style = doc.createElement('style')
+  style.id = id
+  style.textContent = CSS
+  doc.head.appendChild(style)
+}
+
+    return { CSS, installStyles }
+  })()
+
+      var SESSION_STATE = model.SESSION_STATE
+
+      /**
+       * 折叠态（rail）只渲染一个搜索按钮：56px 宽塞不下列表。
+       * @param {object} props - 组件 props
+       * @returns {object} React 节点
+       */
+      function RailView(props) {
+        return jsxs('div', {
+          className: 'wsb-root wsb-rail',
+          children: [
+            jsx('div', { className: 'wsb-head', children: null }),
+            jsx('button', {
+              className: 'wsb-icon-btn',
+              'aria-label': props.t('action.search'),
+              onClick: function () { props.requestSearch() },
+              children: jsx(IconSearchOutlineRegular, { size: 18 }),
+            }),
+          ],
+        })
+      }
+
+      /**
+       * 状态槽：进行中 / 待回答 / 空闲。
+       * @param {string} state - SESSION_STATE 之一
+       * @param {string} title - 无障碍标签
+       * @returns {object} React 节点
+       */
+      function StatusSlot(state, title) {
+        if (state === SESSION_STATE.RUNNING) {
+          return jsx('span', { className: 'wsb-status wsb-status-running', title: title, 'aria-hidden': 'true' })
+        }
+        if (state === SESSION_STATE.PENDING) {
+          return jsx('span', { className: 'wsb-status wsb-status-pending', title: title, 'aria-hidden': 'true' })
+        }
+        return jsx('span', { className: 'wsb-status', title: title, 'aria-hidden': 'true' })
+      }
+
+      /**
+       * 一条会话行。骨架视图单行，时间线双行（标题 + 工作区/时间副行）。
+       * @param {object} props - 行 props
+       * @returns {object} React 节点
+       */
+      function SessionRow(props) {
+        var row = props.row
+        var twoLine = props.twoLine === true
+        var stateTitle = row.state === SESSION_STATE.RUNNING
+          ? props.t('state.running')
+          : row.state === SESSION_STATE.PENDING ? props.t('state.pending') : props.t('state.idle')
+        var trigger = props.getTriggerProps({
+          kind: 'session',
+          value: { sessionId: row.id, displayTitle: row.title },
+        })
+        var inner = twoLine
+          ? jsxs('div', { className: 'wsb-main', children: [
+              jsx('span', { className: 'wsb-title', title: row.title }, row.title),
+              jsxs('span', { className: 'wsb-sub', children: [
+                jsx('span', { className: 'wsb-sub-ws' }, row.workspaceTitle),
+                jsx('span', { className: 'wsb-sub-time' }, row.time),
+              ] }),
+            ] })
+          : jsxs(react.Fragment, { children: [
+              jsx('span', { className: 'wsb-title', title: row.title }, row.title),
+              jsx('span', { className: 'wsb-time' }, row.time),
+            ] })
+        return jsx('div', {
+          className: 'wsb-row' + (twoLine ? ' wsb-2l' : '') + (props.current ? ' wsb-current' : ''),
+          'data-row-key': 'session:' + row.id,
+          onClick: function (event) { props.open(row.id, event) },
+          onKeyDown: function (event) {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault()
+            props.open(row.id, event)
+          },
+          tabIndex: 0,
+          role: 'button',
+          ref: trigger.ref,
+          onContextMenu: trigger.onContextMenu,
+          onPointerDown: trigger.onPointerDown,
+          children: [
+            jsx(StatusSlot, { state: row.state, title: stateTitle }),
+            inner,
+          ],
+        })
+      }
+
+      /**
+       * 工作区分组头：文件夹 + 名称 + 计数 + 新建按钮。
+       * @param {object} props - 组 props
+       * @returns {object} React 节点
+       */
+      function GroupHead(props) {
+        var group = props.group
+        var countText = group.activeCount > 0
+          ? props.t('group.active', { n: group.activeCount, total: group.count })
+          : props.t('group.count', { n: group.count })
+        return jsxs('div', {
+          className: 'wsb-group-head',
+          'data-row-key': 'workspace:' + group.id,
+          onClick: function () { props.onOpen(group.id) },
+          children: [
+            jsx('span', { className: 'wsb-group-folder' }, jsx(IconFolderOpenRegular, { size: 14 })),
+            jsx('span', { className: 'wsb-group-name' }, group.title),
+            jsx('span', { className: 'wsb-group-count' }, countText),
+            jsx('span', { className: 'wsb-group-spacer' }),
+            jsx('button', {
+              className: 'wsb-group-add',
+              title: props.t('action.newSession'),
+              'aria-label': props.t('action.newSession'),
+              onClick: function (event) { event.stopPropagation(); props.onNewSession(group.id) },
+              children: jsx(IconPlusOutlineRegular, { size: 12 }),
+            }),
+          ],
+        })
+      }
+
+      /**
+       * 主视图组件：注册进 sidebar.workspaces。
+       * @param {object} props - slot 组合 props
+       * @returns {object} React 节点
+       */
+      function WorkspaceBoard(props) {
+        styles.installStyles(document)
+        var t = props.t
+
+        var viewState = useState('skeleton')
+        var view = viewState[0]
+        var setView = viewState[1]
+        var rangeState = useState('all')
+        var timeRange = rangeState[0]
+        var setTimeRange = rangeState[1]
+        var scopeState = useState(null)
+        var scopeId = scopeState[0]
+        var setScopeId = scopeState[1]
+        var menuState = useState(false)
+        var menuOpen = menuState[0]
+        var setMenuOpen = menuState[1]
+        var menuRef = useRef(null)
+        var searchState = useState(false)
+        var searchOpen = searchState[0]
+        var setSearchOpen = searchState[1]
+        var queryState = useState('')
+        var query = queryState[0]
+        var setQuery = queryState[1]
+        var resultsState = useState(null)
+        var results = resultsState[0]
+        var setResults = resultsState[1]
+        var searchInputRef = useRef(null)
+        var searchAbortRef = useRef(null)
+
+        var list = props.useSessions(function (state) { return state })
+        var statuses = props.useSessionStatus(function (state) { return state })
+        var workspaceSnapshot = props.useWorkspaces(function (state) { return state })
+        var panelInfo = props.usePanelInfo(function (info) { return info })
+        var now = Date.now()
+
+        var sessions = useMemo(function () {
+          var out = []
+          for (var id in list.byId) {
+            var row = list.byId[id]
+            out.push({
+              id: row.id,
+              title: row.title !== undefined && row.title !== '' ? row.title : row.displayTitle,
+              updatedAt: row.updatedAt,
+              origin: row.origin,
+              blank: row.blank,
+            })
+          }
+          return out
+        }, [list])
+
+        var workspaces = useMemo(function () {
+          return workspaceSnapshot.items.map(function (ws) {
+            return {
+              id: ws.workspaceId,
+              title: ws.title,
+              path: ws.path,
+              sessionIds: ws.sessionIds,
+            }
+          })
+        }, [workspaceSnapshot])
+
+        var statusFacts = useMemo(function () {
+          var out = {}
+          statuses.forEach(function (status, id) {
+            out[id] = {
+              running: status.running,
+              pendingKind: status.pendingInteraction === undefined ? undefined : status.pendingInteraction.kind,
+              completionUnread: status.completionUnread,
+            }
+          })
+          return out
+        }, [statuses])
+
+        var projected = useMemo(function () {
+          return model.projectRows({
+            sessions: sessions,
+            workspaces: workspaces,
+            statuses: statusFacts,
+            archivedIds: workspaceSnapshot.archivedSessionIds,
+            timeRange: timeRange,
+            now: now,
+          })
+        }, [sessions, workspaces, statusFacts, workspaceSnapshot.archivedSessionIds, timeRange, now])
+
+        var groups = useMemo(function () {
+          return model.deriveSkeleton(workspaces, projected.byWorkspace)
+        }, [workspaces, projected])
+
+        var segments = useMemo(function () {
+          var rows = scopeId === null
+            ? projected.rows
+            : projected.rows.filter(function (r) { return r.workspaceId === scopeId })
+          return model.deriveTimeline(rows)
+        }, [projected, scopeId])
+
+        var rangeCounts = useMemo(function () {
+          return model.countByRange(sessions, workspaceSnapshot.archivedSessionIds, now)
+        }, [sessions, workspaceSnapshot.archivedSessionIds, now])
+
+        var workspaceCounts = useMemo(function () {
+          return model.countByWorkspace(
+            sessions, workspaces, workspaceSnapshot.archivedSessionIds, timeRange, now,
+          )
+        }, [sessions, workspaces, workspaceSnapshot.archivedSessionIds, timeRange, now])
+
+        var currentId = useMemo(function () {
+          if (panelInfo.activePanelId !== null) return undefined
+          for (var id in list.byId) {
+            if ((list.byId[id].retainedBy.mainView ?? 0) > 0) return id
+          }
+          return undefined
+        }, [list, panelInfo])
+
+        var navigation = props.navigation
+        var open = useCallback(function (sessionId) {
+          navigation.openSession(sessionId)
+        }, [navigation])
+        var startSession = useCallback(function (workspaceId) {
+          navigation.startSession(workspaceId)
+        }, [navigation])
+
+        // 搜索：250ms 防抖，超过一次的结果被新的查询取代
+        useEffect(function () {
+          if (!searchOpen) return undefined
+          var timer = setTimeout(function () {
+            var trimmed = query.trim()
+            if (trimmed === '') {
+              setResults(null)
+              return
+            }
+            if (searchAbortRef.current !== null) searchAbortRef.current.abort()
+            var abort = new AbortController()
+            searchAbortRef.current = abort
+            props.sessions.search(trimmed, abort.signal).then(function (result) {
+              if (abort.signal.aborted) return
+              if (!result.ok) { setResults({ items: [], hasMore: false, failed: true }); return }
+              setResults({ items: result.value.items, hasMore: result.value.hasMore, failed: false })
+            }).catch(function () {
+              if (abort.signal.aborted) return
+              setResults({ items: [], hasMore: false, failed: true })
+            })
+          }, 250)
+          return function () { clearTimeout(timer) }
+        }, [query, searchOpen, props.sessions])
+
+        // 打开搜索时聚焦输入框
+        useEffect(function () {
+          if (!searchOpen) return
+          if (searchInputRef.current !== null) searchInputRef.current.focus()
+        }, [searchOpen])
+
+        // 点外面关菜单
+        useEffect(function () {
+          if (!menuOpen) return undefined
+          var onDown = function (event) {
+            if (menuRef.current !== null && menuRef.current.contains(event.target)) return
+            setMenuOpen(false)
+          }
+          document.addEventListener('pointerdown', onDown, true)
+          return function () { document.removeEventListener('pointerdown', onDown, true) }
+        }, [menuOpen])
+
+        var scopeName = scopeId === null
+          ? t('scope.all')
+          : (workspaces.find(function (ws) { return ws.id === scopeId }) || { title: t('scope.all') }).title
+
+        var totalCount = scopeId === null ? rangeCounts.all : (workspaceCounts.get(scopeId) ?? 0)
+
+        if (!props.wide) {
+          return jsx(RailView, { t: t, requestSearch: props.requestSearch })
+        }
+
+        var menu = null
+        if (menuOpen) {
+          var rangeItems = model.TIME_RANGES_ORDER.map(function (key) {
+            var def = model.TIME_RANGES[key]
+            return jsx('button', {
+              key: key,
+              className: 'wsb-range' + (timeRange === key ? ' is-on' : ''),
+              onClick: function () { setTimeRange(key) },
+              children: [
+                jsx('span', { key: 'label' }, t('range.' + def.labelKey)),
+                jsx('span', { key: 'n', className: 'wsb-range-n' }, String(rangeCounts[key] ?? 0)),
+              ],
+            })
+          })
+          var wsItems = workspaces.map(function (ws) {
+            var n = workspaceCounts.get(ws.id) ?? 0
+            return jsxs('div', {
+              key: ws.id,
+              className: 'wsb-menu-item' + (scopeId === ws.id ? ' is-on' : ''),
+              onClick: function () { setScopeId(ws.id); setView('timeline'); setMenuOpen(false) },
+              children: [
+                jsx('span', { key: 'ico', className: 'wsb-menu-ico' }, jsx(IconFolderOpenRegular, { size: 14 })),
+                jsx('span', { key: 'name', className: 'wsb-menu-name' }, ws.title),
+                jsx('span', { key: 'n', className: 'wsb-menu-n' }, String(n)),
+                jsx('button', {
+                  key: 'add',
+                  className: 'wsb-menu-add',
+                  title: t('action.newSession'),
+                  'aria-label': t('action.newSession'),
+                  onClick: function (event) { event.stopPropagation(); startSession(ws.id); setMenuOpen(false) },
+                  children: jsx(IconPlusOutlineRegular, { size: 12 }),
+                }),
+              ],
+            })
+          })
+          menu = jsxs('div', {
+            ref: menuRef,
+            className: 'wsb-menu',
+            role: 'menu',
+            children: [
+              jsx('div', { key: 'label', className: 'wsb-menu-label' }, t('menu.range')),
+              jsxs('div', { key: 'ranges', className: 'wsb-ranges' }, rangeItems),
+              jsx('div', { key: 'sep1', className: 'wsb-menu-sep' }),
+              jsx('div', { key: 'label2', className: 'wsb-menu-label' }, t('menu.workspaces')),
+              jsxs('div', {
+                key: 'all',
+                className: 'wsb-menu-item' + (scopeId === null ? ' is-on' : ''),
+                onClick: function () { setScopeId(null); setView('skeleton'); setMenuOpen(false) },
+                children: [
+                  jsx('span', { key: 'ico', className: 'wsb-menu-ico' }),
+                  jsx('span', { key: 'name', className: 'wsb-menu-name' }, t('menu.all')),
+                  jsx('span', { key: 'n', className: 'wsb-menu-n' }, String(rangeCounts.all)),
+                ],
+              }),
+              wsItems,
+            ],
+          })
+        }
+
+        var body = null
+        if (view === 'skeleton' && scopeId === null) {
+          body = groups.map(function (group) {
+            return jsxs('div', { key: group.id, className: 'wsb-group', children: [
+              jsx(GroupHead, {
+                key: 'head',
+                group: group,
+                t: t,
+                onOpen: function (id) { setScopeId(id); setView('timeline') },
+                onNewSession: startSession,
+              }),
+              group.rows.map(function (row) {
+                return jsx(SessionRow, {
+                  key: row.id,
+                  row: row,
+                  twoLine: false,
+                  current: row.id === currentId,
+                  open: open,
+                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  t: t,
+                })
+              }),
+            ] })
+          })
+        } else {
+          body = segments.map(function (segment) {
+            return jsxs(react.Fragment, { key: segment.bucket, children: [
+              jsxs('div', { key: 'd', className: 'wsb-divider', children: [
+                jsx('span', { key: 'l', className: 'wsb-divider-label' }, segment.title),
+                jsx('i', { key: 'r', className: 'wsb-divider-line' }),
+              ] }),
+              segment.rows.map(function (row) {
+                return jsx(SessionRow, {
+                  key: row.id,
+                  row: row,
+                  twoLine: true,
+                  current: row.id === currentId,
+                  open: open,
+                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  t: t,
+                })
+              }),
+            ] })
+          })
+        }
+
+        var empty = body.length === 0
+        if (empty) {
+          body = jsxs('div', { className: 'wsb-empty', children: [
+            jsx('div', { key: 't', className: 'wsb-empty-title' }, t('empty.title')),
+            jsx('div', { key: 'h', className: 'wsb-empty-hint' }, t('empty.hint')),
+            jsx('button', {
+              key: 'b',
+              className: 'wsb-empty-btn',
+              onClick: function () {
+                var first = workspaces[0]
+                if (first !== undefined) startSession(first.id)
+              },
+              children: t('empty.button'),
+            }),
+          ] })
+        }
+
+        var searchBar = null
+        if (searchOpen) {
+          searchBar = jsxs('div', { className: 'wsb-search', children: [
+            jsx(IconSearchOutlineRegular, { key: 'i', size: 12 }),
+            jsx('input', {
+              key: 'input',
+              ref: searchInputRef,
+              className: 'wsb-search-input',
+              type: 'text',
+              placeholder: t('action.search'),
+              maxLength: 500,
+              value: query,
+              onChange: function (event) { setQuery(event.target.value) },
+              onKeyDown: function (event) {
+                if (event.key !== 'Escape') return
+                setQuery('')
+                setSearchOpen(false)
+              },
+            }),
+            jsx('button', {
+              key: 'close',
+              className: 'wsb-icon-btn',
+              'aria-label': t('action.search'),
+              onClick: function () { setQuery(''); setSearchOpen(false) },
+              children: jsx(IconSearchOutlineRegular, { size: 11 }),
+            }),
+          ] })
+        }
+
+        var listContent = body
+        if (searchOpen && results !== null) {
+          listContent = results.items.length === 0
+            ? jsx('div', { className: 'wsb-empty' }, jsx('div', { className: 'wsb-empty-title' }, t('search.empty')))
+            : results.items.map(function (item) {
+                var meta = list.byId[item.sessionId]
+                var title = meta !== undefined && meta.title ? meta.title : item.sessionId
+                return jsx(SessionRow, {
+                  key: item.sessionId,
+                  row: {
+                    id: item.sessionId,
+                    title: title,
+                    updatedAt: meta !== undefined ? meta.updatedAt : now,
+                    state: SESSION_STATE.IDLE,
+                    workspaceTitle: '',
+                    time: '',
+                  },
+                  twoLine: true,
+                  current: false,
+                  open: open,
+                  getTriggerProps: props.useContextMenu().getTriggerProps,
+                  t: t,
+                })
+              })
+        }
+
+        return jsxs('div', { className: 'wsb-root', children: [
+          jsxs('div', { className: 'wsb-head', children: [
+            jsx('span', { key: 'label', className: 'wsb-head-label' }, t('section.sessions')),
+            jsx('button', {
+              key: 'count',
+              className: 'wsb-head-count',
+              title: t('scope.count', { n: rangeCounts.all }),
+              onClick: function () { setScopeId(null); setView('timeline') },
+              children: String(rangeCounts.all),
+            }),
+            jsx('button', {
+              key: 'scope',
+              className: 'wsb-scope',
+              'aria-haspopup': 'menu',
+              'aria-expanded': menuOpen,
+              onClick: function () { setMenuOpen(function (v) { return !v }) },
+              children: [
+                jsx('span', { key: 't', className: 'wsb-scope-text' }, scopeName),
+                jsx(IconChevronDownOutlineRegular, { key: 'i', size: 11 }),
+              ],
+            }),
+            jsx('span', { key: 'spacer', className: 'wsb-head-spacer' }),
+            jsx('button', {
+              key: 'search',
+              className: 'wsb-icon-btn',
+              'aria-label': t('action.search'),
+              onClick: function () { props.requestSearch() },
+              children: jsx(IconSearchOutlineRegular, { size: 14 }),
+            }),
+          ] }),
+          searchBar,
+          jsxs('div', { className: 'wsb-list' }, listContent),
+          menu,
+        ] })
+      }
+
+      /**
+       * 插件入口：注册 slot 条目。
+       * @param {object} ctx - 客户端根 Context
+       */
+      function apply(ctx) {
+        ctx.effect(function () {
+          return ctx.locale.register(NS, { zh: locales.zh, en: locales.en })
+        }, 'workspace-board: 字典')
+
+        var navigation = ctx.get('uiWorkspace')
+        var sessions = ctx.get('sessions')
+
+        ctx.effect(function () {
+          return ctx.slots.inject('sidebar.workspaces', function () {
+            return ctx.slots.register({
+              name: 'sidebar.workspaces',
+              // priority 数值最小者渲染；出厂是 0，-1 压过它。
+              priority: -1,
+              // 刻意不声明 children：出厂条目已声明那 5 个子槽，重复声明会抛错。
+              locale: NS,
+              inject: function () {
+                return {
+                  navigation: navigation,
+                  sessions: sessions,
+                  requestSearch: function () { setSearchOpen(true) },
+                }
+              },
+            }, WorkspaceBoard)
+          })
+        }, 'workspace-board: 接管侧栏会话区段')
+      }
+
+      exports.apply = apply
+      exports.inject = ['slots', 'locale', 'shortcuts', 'sessions', 'uiWorkspace']
+      return module.exports
+    },
+  })
+})()

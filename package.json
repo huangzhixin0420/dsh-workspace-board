@@ -1,0 +1,40 @@
+{
+  "name": "dsh-workspace-board",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSH Web GUI 侧栏会话面板：按工作区分组的骨架视图 + 跨工作区时间线，替代出厂 WorkspaceBrowser。",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "main": "./index.js",
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    },
+    "compatibility": {
+      "dsh": ">=0.2.0-rc.2 <0.3.0",
+      "node": ">=20.18",
+      "profiles": [
+        "web"
+      ]
+    }
+  }
+}
