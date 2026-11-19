@@ -154,3 +154,55 @@ test('工作区计数：随时间范围变化', () => {
   assert.equal(week.get('w1'), 1)
   assert.equal(week.get('w2'), 1)
 })
+
+test('骨架视图：当前打开的会话必显（即使它不是组内最近）', () => {
+  const sessions = [
+    s('cur', NOW - 13 * DAY),          // 当前打开的会话，13 天前
+    s('recent', NOW - 1 * 60 * 1000),  // 组内最近
+  ]
+  const workspaces = [w('w1', ['cur', 'recent'])]
+  const { byWorkspace } = projectRows({
+    sessions, workspaces, statuses: {}, archivedIds: [], timeRange: 'all', now: NOW,
+  })
+
+  // 不传 currentId：只留最近 1 条空闲
+  const plain = deriveSkeleton(workspaces, byWorkspace)
+  assert.equal(plain[0].rows.length, 1)
+  assert.equal(plain[0].rows[0].id, 'recent')
+
+  // 传 currentId：当前会话被补进来
+  const withCurrent = deriveSkeleton(workspaces, byWorkspace, 'cur')
+  assert.equal(withCurrent[0].rows.length, 2)
+  assert.ok(withCurrent[0].rows.some(r => r.id === 'cur'))
+  // 组计数不变（仍是该组真实会话数）
+  assert.equal(withCurrent[0].count, 2)
+  // activeCount 不受影响（当前会话是空闲态）
+  assert.equal(withCurrent[0].activeCount, 0)
+})
+
+test('骨架视图：当前会话已在组内时不重复插入', () => {
+  const sessions = [s('cur', NOW), s('other', NOW - 2 * 60 * 1000)]
+  const workspaces = [w('w1', ['cur', 'other'])]
+  const { byWorkspace } = projectRows({
+    sessions, workspaces, statuses: {}, archivedIds: [], timeRange: 'all', now: NOW,
+  })
+  const groups = deriveSkeleton(workspaces, byWorkspace, 'cur')
+  // 两条都是空闲态 → 规格只留 1 条，且当前会话恰好就是那条
+  assert.equal(groups[0].rows.length, 1)
+  assert.equal(groups[0].rows.filter(r => r.id === 'cur').length, 1)
+})
+
+test('骨架视图：当前会话是活跃态时必显且排在组首', () => {
+  const sessions = [s('cur', NOW - 13 * DAY), s('idle', NOW - 1 * 60 * 1000)]
+  const workspaces = [w('w1', ['cur', 'idle'])]
+  const { byWorkspace } = projectRows({
+    sessions, workspaces,
+    statuses: { cur: { running: true } },
+    archivedIds: [], timeRange: 'all', now: NOW,
+  })
+  const groups = deriveSkeleton(workspaces, byWorkspace, 'cur')
+  assert.equal(groups[0].rows.length, 2)
+  assert.equal(groups[0].rows[0].id, 'cur')
+  assert.equal(groups[0].rows[0].state, SESSION_STATE.RUNNING)
+  assert.equal(groups[0].activeCount, 1)
+})

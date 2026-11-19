@@ -264,9 +264,19 @@
           })
         }, [sessions, workspaces, statusFacts, workspaceSnapshot.archivedSessionIds, timeRange, now])
 
+        // 当前打开的会话：主视图保留的那个。必须先于 groups 求值，
+        // 因为骨架视图要靠它把当前会话补进列表。
+        var currentId = useMemo(function () {
+          if (panelInfo.activePanelId !== null) return undefined
+          for (var id in list.byId) {
+            if ((list.byId[id].retainedBy.mainView ?? 0) > 0) return id
+          }
+          return undefined
+        }, [list, panelInfo])
+
         var groups = useMemo(function () {
-          return model.deriveSkeleton(workspaces, projected.byWorkspace)
-        }, [workspaces, projected])
+          return model.deriveSkeleton(workspaces, projected.byWorkspace, currentId)
+        }, [workspaces, projected, currentId])
 
         var segments = useMemo(function () {
           var rows = scopeId === null
@@ -284,14 +294,6 @@
             sessions, workspaces, workspaceSnapshot.archivedSessionIds, timeRange, now,
           )
         }, [sessions, workspaces, workspaceSnapshot.archivedSessionIds, timeRange, now])
-
-        var currentId = useMemo(function () {
-          if (panelInfo.activePanelId !== null) return undefined
-          for (var id in list.byId) {
-            if ((list.byId[id].retainedBy.mainView ?? 0) > 0) return id
-          }
-          return undefined
-        }, [list, panelInfo])
 
         var navigation = props.navigation
         var open = useCallback(function (sessionId) {
