@@ -75,7 +75,12 @@
        * @param {string} title - 无障碍标签
        * @returns {object} React 节点
        */
-      function StatusSlot(state, title) {
+      // 注意：这是 React 组件，React 调用时传的是单个 props 对象。
+      // 早先写成 (state, title) 两个位置参数，React 实际只传 props，
+      // 于是 state 永远是那个对象，状态图标全部退化成空闲态。
+      function StatusSlot(props) {
+        var state = props.state
+        var title = props.title
         if (state === SESSION_STATE.RUNNING) {
           return jsx('span', { className: 'wsb-status wsb-status-running', title: title, 'aria-hidden': 'true' })
         }
