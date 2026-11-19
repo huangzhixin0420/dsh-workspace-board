@@ -145,9 +145,11 @@
        */
       function GroupHead(props) {
         var group = props.group
-        var countText = group.activeCount > 0
-          ? props.t('group.active', { n: group.activeCount, total: group.count })
-          : props.t('group.count', { n: group.count })
+        // 计数只显示该工作区的会话总数。
+        // 曾经用过「活跃数 · 总数」两段式，但活跃数已由「有进行中的组排前面」
+        // 和行内的状态图标表达，组头再挂一个数字是冗余，
+        // 而且只在部分组出现会让格式参差（2026-11-19 Leo 拍板）。
+        var countText = props.t('group.count', { n: group.count })
         return jsxs('div', {
           className: 'wsb-group-head',
           'data-row-key': 'workspace:' + group.id,

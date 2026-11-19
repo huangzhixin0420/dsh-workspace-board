@@ -398,7 +398,6 @@ const zh = {
   'range.month': '30天',
   'range.older': '更早',
   'group.count': '{n}',
-  'group.active': '{n} · {total}',
   'action.newSession': '在该工作区新建会话',
   'action.openMenu': '工作区与时间范围',
   'action.search': '搜索会话',
@@ -426,7 +425,6 @@ const en = {
   'range.month': '30d',
   'range.older': 'Older',
   'group.count': '{n}',
-  'group.active': '{n} · {total}',
   'action.newSession': 'New session in this workspace',
   'action.openMenu': 'Workspaces and time range',
   'action.search': 'Search sessions',
@@ -573,8 +571,9 @@ const CSS = `
   border-radius: var(--wsb-row-radius);
   cursor: pointer;
   /* 分组头比会话行更醒目（2026-11-19 Leo 拍板 A）：
-     二级色 + 650 字重，会话标题降到二级色常规字重，层级靠字色分层。 */
-  color: var(--dsw-alias-label-secondary);
+     650 字重是组头的识别符；颜色降到三级色，把「最亮」留给当前会话，
+     避免组头和当前会话同为全侧栏最亮、互相抢焦点。 */
+  color: var(--dsw-alias-label-tertiary);
 }
 .wsb-group-head:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .wsb-group-folder { flex: none; display: inline-flex; align-items: center; }
@@ -584,6 +583,7 @@ const CSS = `
   font-size: 12px;
   line-height: 18px;
   font-weight: 650;
+  color: var(--dsw-alias-label-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -648,7 +648,12 @@ const CSS = `
 .wsb-row:not(.wsb-2l) .wsb-status {
   margin-left: 1px;
 }
-.wsb-row.wsb-current { background: var(--dsw-alias-interactive-bg-hover); }
+/* 当前会话：底色抬到 14% 白 + 左缘 2px 强调条。
+   原来只有 8% 底色，扫视时几乎只靠「文字变白」识别，底色几乎不可见。 */
+.wsb-row.wsb-current {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+  box-shadow: inset 2px 0 0 0 var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+}
 .wsb-row.wsb-2l { height: 42px; align-items: center; }
 .wsb-status {
   flex: none;
@@ -1028,9 +1033,11 @@ function installStyles(doc) {
        */
       function GroupHead(props) {
         var group = props.group
-        var countText = group.activeCount > 0
-          ? props.t('group.active', { n: group.activeCount, total: group.count })
-          : props.t('group.count', { n: group.count })
+        // 计数只显示该工作区的会话总数。
+        // 曾经用过「活跃数 · 总数」两段式，但活跃数已由「有进行中的组排前面」
+        // 和行内的状态图标表达，组头再挂一个数字是冗余，
+        // 而且只在部分组出现会让格式参差（2026-11-19 Leo 拍板）。
+        var countText = props.t('group.count', { n: group.count })
         return jsxs('div', {
           className: 'wsb-group-head',
           'data-row-key': 'workspace:' + group.id,
