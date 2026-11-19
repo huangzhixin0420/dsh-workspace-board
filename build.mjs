@@ -39,14 +39,15 @@ function toFactory(path, alias) {
 
 const src = read('client.src.js')
 
-// 三个逻辑模块内联为局部对象。
+// 四个逻辑模块内联为局部对象。
 const inline = [
   toFactory('lib/model.js', 'model'),
   toFactory('lib/locales.js', 'locales'),
   toFactory('lib/styles.js', 'styles'),
+  toFactory('lib/settings.js', 'settings'),
 ].join('\n')
 
-const marker = "      // 纯逻辑层：直接内联（单文件插件无需打包器）。\n      var model = require('./lib/model.js')\n      var locales = require('./lib/locales.js')\n      var styles = require('./lib/styles.js')\n"
+const marker = "      // 纯逻辑层：直接内联（单文件插件无需打包器）。\n      var model = require('./lib/model.js')\n      var locales = require('./lib/locales.js')\n      var styles = require('./lib/styles.js')\n      var settings = require('./lib/settings.js')\n"
 const replacement = `      // 纯逻辑层：由 build.mjs 从 lib/ 内联（客户端 require 不支持相对路径）。
 ${inline}`
 

@@ -42,6 +42,7 @@
       var IconSearchOutlineRegular = primitives.IconSearchOutlineRegular
       var IconPlusOutlineRegular = primitives.IconPlusOutlineRegular
       var IconChevronDownOutlineRegular = primitives.IconChevronDownOutlineRegular
+      var IconSettingsOutlineRegular = primitives.IconSettingsOutlineRegular
 
       // 纯逻辑层：由 build.mjs 从 lib/ 内联（客户端 require 不支持相对路径）。
   var model = (function () {
@@ -276,7 +277,7 @@ function projectRows(input) {
  * @param {string} [currentId] - 当前打开的会话标识
  * @returns {object[]} 组模型数组
  */
-function deriveSkeleton(workspaces, byWorkspace, currentId, ungroupedRows) {
+function deriveSkeleton(workspaces, byWorkspace, currentId, ungroupedRows, idleKeep = 1) {
   const groups = []
   // 「未分组」组：不属于任何工作区的会话（出厂 WorkspaceBrowser 也单列一组）。
   // 没有它，这些会话在骨架视图里完全不可见 —— 实测 84/258 条（33%）。
@@ -293,7 +294,8 @@ function deriveSkeleton(workspaces, byWorkspace, currentId, ungroupedRows) {
     const rows = ws.rows
     if (rows.length === 0) continue
     const active = rows.filter(r => r.state !== SESSION_STATE.IDLE)
-    const idle = rows.filter(r => r.state === SESSION_STATE.IDLE).slice(0, 1)
+    // idleKeep：每组除活跃会话外还保留几条不活跃会话（设置项，0 = 只显示活跃的）
+    const idle = rows.filter(r => r.state === SESSION_STATE.IDLE).slice(0, Math.max(0, idleKeep))
     const shown = [...active, ...idle]
     // 当前会话必显：不在已选行里就补进来（它自己就是空闲态时也补）。
     if (currentId !== undefined) {
@@ -419,6 +421,12 @@ const zh = {
   'group.ungrouped': '未分组',
   'action.newSession': '在该工作区新建会话',
   'action.openMenu': '工作区与时间范围',
+  'action.settings': '设置',
+  'settings.keep': '每组保留',
+  'settings.keepHint': '不活跃会话',
+  'settings.defaultRange': '默认范围',
+  'settings.defaultScope': '默认工作区',
+  'settings.remember': '记住上次选择',
   'action.search': '搜索会话',
   'empty.title': '还没有会话',
   'empty.hint': '在工作区里开一个，会立刻出现在这条时间线上',
@@ -447,6 +455,12 @@ const en = {
   'group.ungrouped': 'Ungrouped',
 'action.newSession': 'New session in this workspace',
   'action.openMenu': 'Workspaces and time range',
+'action.settings': 'Settings',
+'settings.keep': 'Keep per group',
+'settings.keepHint': 'inactive sessions',
+'settings.defaultRange': 'Default range',
+'settings.defaultScope': 'Default workspace',
+'settings.remember': 'Remember last selection',
   'action.search': 'Search sessions',
   'empty.title': 'No sessions yet',
   'empty.hint': 'Start one in a workspace and it lands on this timeline',
@@ -947,7 +961,101 @@ const CSS = `
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
   color: var(--dsw-alias-label-primary);
 }
+
+/* ---- 设置面板 ---- */
+.wsb-panel {
+  position: absolute;
+  top: 38px;
+  right: 8px;
+  z-index: 30;
+  width: 232px;
+  padding: 8px;
+  border-radius: var(--dsw-radius-lg, 8px);
+  background: var(--dsw-alias-surface-raised, #22252a);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.42);
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(255, 255, 255, 0.08));
+}
+.wsb-panel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  padding: 2px 2px;
+}
+.wsb-panel-label {
+  flex: none;
+  font-size: 11.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+.wsb-panel-seg {
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+.wsb-panel-seg-btn {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+  font-family: inherit;
+}
+.wsb-panel-seg-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.wsb-panel-seg-btn.is-on {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.wsb-panel-select {
+  flex: none;
+  max-width: 116px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(255, 255, 255, 0.1));
+  background: var(--dsw-alias-surface-default, #1b1d21);
+  color: var(--dsw-alias-label-primary);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.wsb-switch {
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 17px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  cursor: pointer;
+}
+.wsb-switch.is-on { background: var(--dsw-alias-brand-primary-new-colorprimary-new-color); }
+.wsb-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.14s ease;
+}
+.wsb-switch.is-on .wsb-switch-knob { transform: translateX(13px); }
+@media (prefers-reduced-motion: reduce) {
+  .wsb-switch-knob { transition: none; }
+}
+.wsb-icon-btn.is-on { color: var(--dsw-alias-label-primary); }
 `
+
 
 /**
  * 把样式表注入文档（幂等）。
@@ -963,6 +1071,139 @@ function installStyles(doc) {
 }
 
     return { CSS, installStyles }
+  })()
+
+  var settings = (function () {
+/**
+ * 设置与持久化：纯逻辑层，不碰 DOM。
+ *
+ * 持久化载体是浏览器 localStorage（键 dsh.workspace-board.settings.v1）。
+ * DSH 客户端没有公开的持久化 store API（出厂的 defineStore({persist})
+ * 在 ui-workspace 内部模块里，插件拿不到），所以插件自建一份。
+ *
+ * 设置项：
+ * - idleKeep：全局保留多少条「不活跃会话」（骨架视图里每组除活跃会话外还留几条）
+ * - defaultRange：首次打开侧栏的默认时间范围
+ * - defaultScope：首次打开侧栏的默认工作区（null = 全部工作区）
+ * - remember：是否记住上一次选择（范围 + 工作区）
+ * - lastRange / lastScope：记住的上次选择
+ */
+/**
+ * 合法的��间范围键。
+ * 不能从 model.js import —— build.mjs 把每个 lib 模块内联成独立 IIFE，
+ * 跨模块的 import 会被转成裸标识符，引用不到另一个 IIFE 内的变量。
+ * 这里独立维护一份，与 model.TIME_RANGES_ORDER 保持一致。
+ */
+const TIME_RANGES_ORDER = ['all', 'today', 'week', 'month', 'older']
+
+/** localStorage 键。 */
+const STORAGE_KEY = 'dsh.workspace-board.settings.v1'
+
+/** 保留条数的允许范围。0 = 不保留任何不活跃会话（只显示活跃的）。 */
+const IDLE_KEEP_MIN = 0
+const IDLE_KEEP_MAX = 20
+
+/** 默认设置。 */
+const DEFAULT_SETTINGS = {
+  idleKeep: 1,
+  defaultRange: 'all',
+  defaultScope: null,
+  remember: true,
+  lastRange: null,
+  lastScope: null,
+}
+
+/**
+ * 校验并清洗设置对象，非法值回退到默认。
+ * @param {unknown} raw - 原始对象
+ * @returns {object} 合法的设置对象
+ */
+function sanitize(raw) {
+  const d = DEFAULT_SETTINGS
+  const out = { ...d }
+  if (raw === null || typeof raw !== 'object') return out
+
+  if (typeof raw.idleKeep === 'number' && Number.isFinite(raw.idleKeep)) {
+    out.idleKeep = Math.min(IDLE_KEEP_MAX, Math.max(IDLE_KEEP_MIN, Math.round(raw.idleKeep)))
+  }
+  if (typeof raw.defaultRange === 'string' && TIME_RANGES_ORDER.includes(raw.defaultRange)) {
+    out.defaultRange = raw.defaultRange
+  }
+  if (raw.defaultScope === null || typeof raw.defaultScope === 'string') {
+    out.defaultScope = raw.defaultScope
+  }
+  if (typeof raw.remember === 'boolean') out.remember = raw.remember
+  if (raw.lastRange === null || (typeof raw.lastRange === 'string' && TIME_RANGES_ORDER.includes(raw.lastRange))) {
+    out.lastRange = raw.lastRange
+  }
+  if (raw.lastScope === null || typeof raw.lastScope === 'string') {
+    out.lastScope = raw.lastScope
+  }
+  return out
+}
+
+/**
+ * 从存储读设置；读不到或解析失败时返回默认设置。
+ * @param {Storage|null} storage - 存储载体（浏览器 localStorage）
+ * @returns {object} 设置对象
+ */
+function readSettings(storage) {
+  if (!storage) return { ...DEFAULT_SETTINGS }
+  try {
+    const raw = storage.getItem(STORAGE_KEY)
+    if (raw === null || raw === undefined) return { ...DEFAULT_SETTINGS }
+    return sanitize(JSON.parse(raw))
+  } catch {
+    // 存储不可用（隐私模式、配额满）或内容损坏：退回默认值，不抛错。
+    return { ...DEFAULT_SETTINGS }
+  }
+}
+
+/**
+ * 写设置；失败不抛错（存储不可用时功能降级为不持久化）。
+ * @param {Storage|null} storage - 存储载体
+ * @param {object} settings - 设置对象
+ * @returns {boolean} 是否写入成功
+ */
+function writeSettings(storage, settings) {
+  if (!storage) return false
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(sanitize(settings)))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 计算侧栏初次打开时的范围与工作区。
+ * 记住开启且有上次记录 → 用上次；否则用默认值。
+ * @param {object} settings - 设置对象
+ * @returns {{ range: string, scopeId: string|null }} 初始范围与工作区
+ */
+function initialScope(settings) {
+  const s = sanitize(settings)
+  if (s.remember && s.lastRange !== null) {
+    return { range: s.lastRange, scopeId: s.lastScope }
+  }
+  return { range: s.defaultRange, scopeId: s.defaultScope }
+}
+
+/**
+ * 记录一次范围/工作区选择（供下次打开时还原）。
+ * @param {object} settings - 设置对象
+ * @param {string} range - 选中的时间范围
+ * @param {string|null} scopeId - 选中的工作区（null = 全部）
+ * @returns {object} 更新后的设置对象
+ */
+function rememberSelection(settings, range, scopeId) {
+  const s = sanitize(settings)
+  s.lastRange = range
+  s.lastScope = scopeId
+  return s
+}
+
+    return { STORAGE_KEY, IDLE_KEEP_MIN, IDLE_KEEP_MAX, DEFAULT_SETTINGS, sanitize, readSettings, writeSettings, initialScope, rememberSelection }
   })()
 
       var SESSION_STATE = model.SESSION_STATE
@@ -1067,6 +1308,69 @@ function installStyles(doc) {
        * @param {object} props - 组 props
        * @returns {object} React 节点
        */
+      /**
+       * 设置面板：保留条数、默认时间范围、默认工作区、是否记住上次选择。
+       * 作为浮层挂在区段头齿轮按钮下。
+       */
+      function SettingsPanel(props) {
+        var cfg = props.cfg
+        var t = props.t
+        var onChange = props.onChange
+        var keepOptions = [0, 1, 2, 3, 5, 8]
+        return jsxs('div', { ref: props.panelRef, className: 'wsb-panel', role: 'dialog', children: [
+          jsxs('div', { key: 'k1', className: 'wsb-panel-row', children: [
+            jsxs('span', { key: 'l', className: 'wsb-panel-label', children: t('settings.keep') }),
+            jsxs('div', { key: 'r', className: 'wsb-panel-seg', children: keepOptions.map(function (n) {
+              return jsx('button', {
+                key: 'k' + n,
+                className: 'wsb-panel-seg-btn' + (cfg.idleKeep === n ? ' is-on' : ''),
+                onClick: function () { onChange({ idleKeep: n }) },
+                children: String(n),
+              })
+            }) }),
+          ] }),
+          jsxs('div', { key: 'k2', className: 'wsb-panel-row', children: [
+            jsxs('span', { key: 'l', className: 'wsb-panel-label', children: t('settings.defaultRange') }),
+            jsxs('div', { key: 'r', className: 'wsb-panel-seg', children: model.TIME_RANGES_ORDER.map(function (key) {
+              var def = model.TIME_RANGES[key]
+              return jsx('button', {
+                key: key,
+                className: 'wsb-panel-seg-btn' + (cfg.defaultRange === key ? ' is-on' : ''),
+                onClick: function () { onChange({ defaultRange: key }) },
+                children: t('range.' + def.labelKey),
+              })
+            }) }),
+          ] }),
+          jsxs('div', { key: 'k3', className: 'wsb-panel-row', children: [
+            jsxs('span', { key: 'l', className: 'wsb-panel-label', children: t('settings.defaultScope') }),
+            jsxs('select', {
+              key: 'r',
+              className: 'wsb-panel-select',
+              value: cfg.defaultScope === null ? '' : cfg.defaultScope,
+              onChange: function (event) {
+                onChange({ defaultScope: event.target.value === '' ? null : event.target.value })
+              },
+              children: [
+                jsx('option', { key: 'all', value: '', children: t('scope.all') }),
+              ].concat(props.workspaces.map(function (ws) {
+                return jsx('option', { key: ws.id, value: ws.id, children: ws.title })
+              })),
+            }),
+          ] }),
+          jsxs('div', { key: 'k4', className: 'wsb-panel-row', children: [
+            jsxs('span', { key: 'l', className: 'wsb-panel-label', children: t('settings.remember') }),
+            jsx('button', {
+              key: 'r',
+              className: 'wsb-switch' + (cfg.remember ? ' is-on' : ''),
+              role: 'switch',
+              'aria-checked': cfg.remember,
+              onClick: function () { onChange({ remember: !cfg.remember }) },
+              children: jsx('span', { className: 'wsb-switch-knob' }),
+            }),
+          ] }),
+        ] })
+      }
+
       function GroupHead(props) {
         var group = props.group
         // 计数只显示该工作区的会话总数。
@@ -1105,13 +1409,25 @@ function installStyles(doc) {
         styles.installStyles(document)
         var t = props.t
 
+        // 设置：读 localStorage（读不到就是默认值）。
+        var settingsState = useState(function () {
+          return settings.readSettings(typeof localStorage !== 'undefined' ? localStorage : null)
+        })
+        var cfg = settingsState[0]
+        var setCfg = settingsState[1]
+        // 同步镜像：让回调在不依赖闭包里的旧 cfg 的情况下读到最新值。
+        var cfgRef = useRef(cfg)
+        cfgRef.current = cfg
+
+        // 首次打开时的范围与工作区：记住开启就用上次，否则用默认值。
+        var initial = settings.initialScope(cfg)
         var viewState = useState('skeleton')
         var view = viewState[0]
         var setView = viewState[1]
-        var rangeState = useState('all')
+        var rangeState = useState(initial.range)
         var timeRange = rangeState[0]
         var setTimeRange = rangeState[1]
-        var scopeState = useState(null)
+        var scopeState = useState(initial.scopeId)
         var scopeId = scopeState[0]
         var setScopeId = scopeState[1]
         var menuState = useState(false)
@@ -1134,6 +1450,33 @@ function installStyles(doc) {
         var searchToggleState = useState(false)
         var searchToggle = searchToggleState[0]
         var setSearchToggle = searchToggleState[1]
+        // 设置面板
+        var panelState = useState(false)
+        var panelOpen = panelState[0]
+        var setPanelOpen = panelState[1]
+        var panelRef = useRef(null)
+
+        /**
+         * 更新设置并立刻持久化。
+         * 持久化不放在 setState 的 updater 里 —— updater 可能被 React 批处理延迟执行、
+         * 严格模式下还会被调用两次，副作用放里面不可靠。
+         */
+        var updateCfg = useCallback(function (patch) {
+          var next = settings.sanitize(Object.assign({}, cfgRef.current, patch))
+          cfgRef.current = next
+          settings.writeSettings(typeof localStorage !== 'undefined' ? localStorage : null, next)
+          setCfg(next)
+        }, [])
+
+        /** 记下本次的范围与工作区选择（记住开关开着才写）。 */
+        var persistSelection = useCallback(function (range, scope) {
+          var prev = cfgRef.current
+          if (!prev.remember) return
+          var next = settings.rememberSelection(prev, range, scope)
+          cfgRef.current = next
+          settings.writeSettings(typeof localStorage !== 'undefined' ? localStorage : null, next)
+          setCfg(next)
+        }, [])
 
         // useContextMenu 是 hook：必须在组件顶层调用一次，把 getTriggerProps 传下去。
         var getTriggerProps = props.useContextMenu().getTriggerProps
@@ -1203,8 +1546,8 @@ function installStyles(doc) {
         }, [list, panelInfo])
 
         var groups = useMemo(function () {
-          return model.deriveSkeleton(workspaces, projected.byWorkspace, currentId, projected.ungrouped)
-        }, [workspaces, projected, currentId])
+          return model.deriveSkeleton(workspaces, projected.byWorkspace, currentId, projected.ungrouped, cfg.idleKeep)
+        }, [workspaces, projected, currentId, cfg.idleKeep])
 
         var segments = useMemo(function () {
           var rows = scopeId === null
@@ -1272,6 +1615,26 @@ function installStyles(doc) {
           return function () { document.removeEventListener('pointerdown', onDown, true) }
         }, [menuOpen])
 
+        // 点外面关设置面板；打开菜单时互斥。
+        useEffect(function () {
+          if (!panelOpen) return undefined
+          var onDown = function (event) {
+            if (panelRef.current !== null && panelRef.current.contains(event.target)) return
+            if (menuRef.current !== null && menuRef.current.contains(event.target)) return
+            setPanelOpen(false)
+          }
+          document.addEventListener('pointerdown', onDown, true)
+          return function () { document.removeEventListener('pointerdown', onDown, true) }
+        }, [panelOpen])
+
+        // 菜单与设置面板互斥打开。
+        useEffect(function () {
+          if (menuOpen) setPanelOpen(false)
+        }, [menuOpen])
+        useEffect(function () {
+          if (panelOpen) setMenuOpen(false)
+        }, [panelOpen])
+
         var scopeName = scopeId === null
           ? t('scope.all')
           : scopeId === model.UNGROUPED_ID
@@ -1300,7 +1663,7 @@ function installStyles(doc) {
             return jsx('button', {
               key: key,
               className: 'wsb-range' + (timeRange === key ? ' is-on' : ''),
-              onClick: function () { setTimeRange(key) },
+              onClick: function () { setTimeRange(key); persistSelection(key, scopeId) },
               children: [
                 jsx('span', { key: 'label', children: t('range.' + def.labelKey) }),
                 jsx('span', { key: 'n', className: 'wsb-range-n', children: String(rangeCounts[key] ?? 0) }),
@@ -1312,7 +1675,7 @@ function installStyles(doc) {
             return jsxs('div', {
               key: ws.id,
               className: 'wsb-menu-item' + (scopeId === ws.id ? ' is-on' : ''),
-              onClick: function () { setScopeId(ws.id); setView('timeline'); setMenuOpen(false) },
+              onClick: function () { setScopeId(ws.id); setView('timeline'); setMenuOpen(false); persistSelection(timeRange, ws.id) },
               children: [
                 jsx('span', { key: 'ico', className: 'wsb-menu-ico', children: jsx(IconFolderOpenRegular, { size: 14 }) }),
                 jsx('span', { key: 'name', className: 'wsb-menu-name', children: ws.title }),
@@ -1340,7 +1703,7 @@ function installStyles(doc) {
               jsxs('div', {
                 key: 'all',
                 className: 'wsb-menu-item' + (scopeId === null ? ' is-on' : ''),
-                onClick: function () { setScopeId(null); setView('skeleton'); setMenuOpen(false) },
+                onClick: function () { setScopeId(null); setView('skeleton'); setMenuOpen(false); persistSelection(timeRange, null) },
                 children: [
                   jsx('span', { key: 'ico', className: 'wsb-menu-ico' }),
                   jsx('span', { key: 'name', className: 'wsb-menu-name', children: t('menu.all') }),
@@ -1494,6 +1857,16 @@ function installStyles(doc) {
             }),
             jsx('span', { key: 'spacer', className: 'wsb-head-spacer' }),
             jsx('button', {
+              key: 'settings',
+              className: 'wsb-icon-btn' + (panelOpen ? ' is-on' : ''),
+              'aria-label': t('action.settings'),
+              title: t('action.settings'),
+              'aria-haspopup': 'dialog',
+              'aria-expanded': panelOpen,
+              onClick: function () { setPanelOpen(function (v) { return !v }) },
+              children: jsx(IconSettingsOutlineRegular, { size: 14 }),
+            }),
+            jsx('button', {
               key: 'search',
               className: 'wsb-icon-btn',
               'aria-label': t('action.search'),
@@ -1504,6 +1877,14 @@ function installStyles(doc) {
           searchBar,
           jsxs('div', { className: 'wsb-list', children: listContent }),
           menu,
+          panelOpen ? jsx(SettingsPanel, {
+            key: 'panel',
+            panelRef: panelRef,
+            cfg: cfg,
+            t: t,
+            workspaces: workspaces,
+            onChange: updateCfg,
+          }) : null,
         ] })
       }
 
