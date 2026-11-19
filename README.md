@@ -50,6 +50,26 @@ dsh plugin --profile web install
 # 客户端 boot graph 在进程启动时组合，必须重启 dsh web
 ```
 
+回滚（生产）：
+
+```bash
+cd ~/.dsh/profiles/web
+# 从 package.json 的 dependencies 与 dsh.profile.bundles 里删掉 dsh-workspace-board
+dsh plugin --profile web install
+# 重启 dsh web —— 出厂 WorkspaceBrowser 自动回位
+```
+
+## 隔离验证环境
+
+开发期**不要在生产 profile 上验证**。本插件的隔离 profile：
+
+```bash
+~/.dsh/profiles/wsb-lab-web      # 端口 3099，profile 名 wsb-lab-web
+dsh-unified wsb-lab-web --port 3099 --no-open
+```
+
+隔离 profile 的 `package.json` 只挂这一个插件 + base + web-app。验证完再挂生产。
+
 ## 开发
 
 ```bash
