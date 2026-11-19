@@ -576,6 +576,14 @@ const CSS = `
   display: block;
   overflow-y: auto;
   padding-bottom: 12px;
+  /* 隐藏滚动条：滚动能力保留（鼠标滚轮/触控板照常），只是不画那条 5px 的轨道。
+     macOS 默认滚动条本就自动隐藏，Windows 上常驻一条轨道会挤掉右侧空间。 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.wsb-root:not(.wsb-rail) .wsb-list::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
 /* ---- 工作区分组（骨架视图） ---- */
