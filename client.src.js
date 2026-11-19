@@ -109,7 +109,12 @@
           ? jsxs('div', { className: 'wsb-main', children: [
               jsx('span', { className: 'wsb-title', title: row.title, children: row.title }),
               jsxs('span', { className: 'wsb-sub', children: [
-                jsx('span', { className: 'wsb-sub-ws', children: row.workspaceTitle }),
+                jsx('span', {
+                  className: 'wsb-sub-ws',
+                  children: row.workspaceId === model.UNGROUPED_ID
+                    ? props.t('group.ungrouped')
+                    : row.workspaceTitle,
+                }),
                 jsx('span', { className: 'wsb-sub-time', children: row.time }),
               ] }),
             ] })
@@ -159,7 +164,9 @@
             jsx('span', { className: 'wsb-group-name', children: group.ungrouped ? props.t('group.ungrouped') : group.title }),
             jsx('span', { className: 'wsb-group-count', children: countText }),
             jsx('span', { className: 'wsb-group-spacer' }),
-            jsx('button', {
+            // 「未分组」没有工作区实体，无法在其中新建会话 ——
+            // 出厂 UngroupedProjectRow 同样只提供 reorder:false、没有 create。
+            group.ungrouped ? null : jsx('button', {
               className: 'wsb-group-add',
               title: props.t('action.newSession'),
               'aria-label': props.t('action.newSession'),
@@ -348,13 +355,20 @@
 
         var scopeName = scopeId === null
           ? t('scope.all')
-          : (workspaces.find(function (ws) { return ws.id === scopeId }) || { title: t('scope.all') }).title
+          : scopeId === model.UNGROUPED_ID
+            ? t('group.ungrouped')
+            : (workspaces.find(function (ws) { return ws.id === scopeId }) || { title: t('scope.all') }).title
 
         // 区段头的计数 = 当前「时间范围 + 工作区作用域」下的会话总数。
         // 骨架视图显示每组 1 条空闲会话，所以行数远小于计数，这里计的是会话总数。
+        var ungroupedCount = useMemo(function () {
+          return projected.ungrouped.length
+        }, [projected])
         var visibleCount = scopeId === null
           ? (rangeCounts[timeRange] ?? 0)
-          : (workspaceCounts.get(scopeId) ?? 0)
+          : scopeId === model.UNGROUPED_ID
+            ? ungroupedCount
+            : (workspaceCounts.get(scopeId) ?? 0)
 
         if (!props.wide) {
           return jsx(RailView, { t: t, requestSearch: props.requestSearch })
