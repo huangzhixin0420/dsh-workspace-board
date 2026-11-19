@@ -89,6 +89,9 @@
  * @property {boolean} [completionUnread] - 是否有未读完成提醒
  */
 
+/** 「未分组」组的内部标识（不属于任何工作区的会话）。 */
+const UNGROUPED_ID = '__ungrouped__'
+
 /** 三种状态的展示语义。 */
 const SESSION_STATE = {
   /** 空闲：不画任何标记。 */
@@ -254,6 +257,7 @@ function projectRows(input) {
   for (const list of byWorkspace.values()) {
     list.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1))
   }
+  ungrouped.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1))
   return { rows, byWorkspace, ungrouped }
 }
 
@@ -270,10 +274,21 @@ function projectRows(input) {
  * @param {string} [currentId] - 当前打开的会话标识
  * @returns {object[]} 组模型数组
  */
-function deriveSkeleton(workspaces, byWorkspace, currentId) {
+function deriveSkeleton(workspaces, byWorkspace, currentId, ungroupedRows) {
   const groups = []
-  for (const ws of workspaces) {
-    const rows = byWorkspace.get(ws.id) ?? []
+  // 「未分组」组：不属于任何工作区的会话（出厂 WorkspaceBrowser 也单列一组）。
+  // 没有它，这些会话在骨架视图里完全不可见 —— 实测 84/258 条（33%）。
+  const wsList = workspaces.map(ws => ({
+    id: ws.id,
+    title: ws.title,
+    path: ws.path,
+    rows: byWorkspace.get(ws.id) ?? [],
+  }))
+  if (ungroupedRows !== undefined && ungroupedRows.length > 0) {
+    wsList.push({ id: UNGROUPED_ID, title: '', path: '', rows: ungroupedRows })
+  }
+  for (const ws of wsList) {
+    const rows = ws.rows
     if (rows.length === 0) continue
     const active = rows.filter(r => r.state !== SESSION_STATE.IDLE)
     const idle = rows.filter(r => r.state === SESSION_STATE.IDLE).slice(0, 1)
@@ -290,6 +305,7 @@ function deriveSkeleton(workspaces, byWorkspace, currentId) {
       id: ws.id,
       title: ws.title,
       path: ws.path,
+      ungrouped: ws.id === UNGROUPED_ID,
       count: rows.length,
       activeCount: active.length,
       rows: shown.sort((a, b) => {
@@ -375,7 +391,7 @@ function countByWorkspace(sessions, workspaces, archivedIds, timeRange, now) {
   return counts
 }
 
-    return { SESSION_STATE, TIME_RANGES, TIME_RANGES_ORDER, TIMELINE_BUCKETS, sessionState, startOfDay, inTimeRange, timelineBucket, relativeTimeText, projectRows, deriveSkeleton, deriveTimeline, countByRange, countByWorkspace }
+    return { UNGROUPED_ID, SESSION_STATE, TIME_RANGES, TIME_RANGES_ORDER, TIMELINE_BUCKETS, sessionState, startOfDay, inTimeRange, timelineBucket, relativeTimeText, projectRows, deriveSkeleton, deriveTimeline, countByRange, countByWorkspace }
   })()
 
   var locales = (function () {
@@ -398,6 +414,7 @@ const zh = {
   'range.month': '30天',
   'range.older': '更早',
   'group.count': '{n}',
+  'group.ungrouped': '未分组',
   'action.newSession': '在该工作区新建会话',
   'action.openMenu': '工作区与时间范围',
   'action.search': '搜索会话',
@@ -425,7 +442,8 @@ const en = {
   'range.month': '30d',
   'range.older': 'Older',
   'group.count': '{n}',
-  'action.newSession': 'New session in this workspace',
+  'group.ungrouped': 'Ungrouped',
+'action.newSession': 'New session in this workspace',
   'action.openMenu': 'Workspaces and time range',
   'action.search': 'Search sessions',
   'empty.title': 'No sessions yet',
@@ -1046,7 +1064,7 @@ function installStyles(doc) {
           onClick: function () { props.onOpen(group.id) },
           children: [
             jsx('span', { className: 'wsb-group-folder', children: jsx(IconFolderOpenRegular, { size: 14 }) }),
-            jsx('span', { className: 'wsb-group-name', children: group.title }),
+            jsx('span', { className: 'wsb-group-name', children: group.ungrouped ? props.t('group.ungrouped') : group.title }),
             jsx('span', { className: 'wsb-group-count', children: countText }),
             jsx('span', { className: 'wsb-group-spacer' }),
             jsx('button', {
@@ -1167,7 +1185,7 @@ function installStyles(doc) {
         }, [list, panelInfo])
 
         var groups = useMemo(function () {
-          return model.deriveSkeleton(workspaces, projected.byWorkspace, currentId)
+          return model.deriveSkeleton(workspaces, projected.byWorkspace, currentId, projected.ungrouped)
         }, [workspaces, projected, currentId])
 
         var segments = useMemo(function () {

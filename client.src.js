@@ -156,7 +156,7 @@
           onClick: function () { props.onOpen(group.id) },
           children: [
             jsx('span', { className: 'wsb-group-folder', children: jsx(IconFolderOpenRegular, { size: 14 }) }),
-            jsx('span', { className: 'wsb-group-name', children: group.title }),
+            jsx('span', { className: 'wsb-group-name', children: group.ungrouped ? props.t('group.ungrouped') : group.title }),
             jsx('span', { className: 'wsb-group-count', children: countText }),
             jsx('span', { className: 'wsb-group-spacer' }),
             jsx('button', {
@@ -277,7 +277,7 @@
         }, [list, panelInfo])
 
         var groups = useMemo(function () {
-          return model.deriveSkeleton(workspaces, projected.byWorkspace, currentId)
+          return model.deriveSkeleton(workspaces, projected.byWorkspace, currentId, projected.ungrouped)
         }, [workspaces, projected, currentId])
 
         var segments = useMemo(function () {

@@ -206,3 +206,38 @@ test('骨架视图：当前会话是活跃态时必显且排在组首', () => {
   assert.equal(groups[0].rows[0].state, SESSION_STATE.RUNNING)
   assert.equal(groups[0].activeCount, 1)
 })
+
+test('骨架视图：无归属工作区的会话进「未分组」组，不丢失', () => {
+  const sessions = [
+    s('in-ws', NOW),
+    s('loose', NOW - 60 * 1000),   // 不属于任何工作区
+  ]
+  const workspaces = [w('w1', ['in-ws'])]
+  const { byWorkspace, ungrouped } = projectRows({
+    sessions, workspaces, statuses: {}, archivedIds: [], timeRange: 'all', now: NOW,
+  })
+  assert.equal(ungrouped.length, 1)
+  assert.equal(ungrouped[0].id, 'loose')
+
+  const groups = deriveSkeleton(workspaces, byWorkspace, undefined, ungrouped)
+  assert.equal(groups.length, 2)
+  const ug = groups.find(g => g.ungrouped === true)
+  assert.ok(ug, '应有未分组组')
+  assert.equal(ug.rows.length, 1)
+  assert.equal(ug.rows[0].id, 'loose')
+  assert.equal(ug.count, 1)
+  // 普通工作区组不受影响
+  assert.equal(groups.find(g => g.id === 'w1').rows.length, 1)
+})
+
+test('骨架视图：未分组组同样遵守「活跃优先 + 当前会话必显」', () => {
+  const sessions = [s('loose-cur', NOW - 13 * DAY), s('loose-recent', NOW - 1000)]
+  const workspaces = []
+  const { byWorkspace, ungrouped } = projectRows({
+    sessions, workspaces, statuses: {}, archivedIds: [], timeRange: 'all', now: NOW,
+  })
+  const groups = deriveSkeleton(workspaces, byWorkspace, 'loose-cur', ungrouped)
+  const ug = groups.find(g => g.ungrouped === true)
+  assert.equal(ug.rows.length, 2)
+  assert.ok(ug.rows.some(r => r.id === 'loose-cur'))
+})
