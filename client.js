@@ -842,7 +842,7 @@ const CSS = `
   padding: 0 12px;
   border: 0;
   border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 20%, var(--dsw-alias-surface-default, #22252a));
   color: var(--dsw-alias-label-on-color);
   font: 500 11.5px/1 inherit;
   font-family: inherit;
@@ -915,7 +915,15 @@ const CSS = `
   white-space: nowrap;
 }
 .wsb-range:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent); }
-.wsb-range.is-on { background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-on-color); }
+/* 选中态：深色菜单底混入 20% 品牌蓝 + 白字。
+   - 不能用 --dsw-alias-brand-primary：它随主题翻转，深色主题下解析成 #f9fafb
+     （纯白），配上白字就完全看不见文字。
+   - 也不直接用纯品牌蓝底 + 白字：那是 3.37:1，10.5px 小字达不到 AA 的 4.5:1。
+     混入 20% 蓝后是 11.66:1，既清楚又不像纯蓝块那样抢眼。 */
+.wsb-range.is-on {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 20%, var(--dsw-alias-surface-default, #22252a));
+  color: #fff;
+}
 .wsb-range-n { font-style: normal; font-size: 9.5px; opacity: 0.6; font-variant-numeric: tabular-nums; }
 .wsb-menu-sep { height: 1px; margin: 4px; background: var(--dsw-alias-border-l2); }
 .wsb-menu-item {
