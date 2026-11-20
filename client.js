@@ -625,10 +625,10 @@ const CSS = `
   font-size: 12px;
   line-height: 18px;
   font-weight: 650;
-  /* 降一档到白 58%：组头和当前会话都用「白」的话，「白 = 当前位置」这条
-     语义就不成立了 —— 组头是结构性导航，当前会话是状态焦点，必须能分开。
-     组头靠「加粗 + 文件夹图标 + 计数」维持结构感，亮度让给当前会话。 */
-  color: color-mix(in srgb, var(--dsw-alias-label-primary) 58%, transparent);
+  /* 回到 secondary（#cfd3d6）：组头是结构性导航，压暗它等于让分组结构消失
+     （半粗+暗灰读起来像禁用态）。组头靠「加粗 + 文件夹图标 + 计数」维持
+     结构感，不需要靠亮度跟当前会话抢 —— 当前会话有底块，两者已经分得开。 */
+  color: var(--dsw-alias-label-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -714,20 +714,14 @@ const CSS = `
    - 直竖条撞 12px 圆角药丸，内缩后留一条说不清用途的缝
    现在：白 12% 底（参考 VS Code 10% / ChatGPT 12–15%，且低于 CTA）+
    2px 竖条白 65%、上下各缩进 6px 不顶圆角。 */
+/* 当前会话：只留一层底色，单信号。
+   整行底块是选中态最成熟的惯例（VS Code / Linear / ChatGPT 都是），
+   不需要再加竖条 —— 竖条+底块是双信号冗余，每个在稀释另一个。
+   白 9%：单看很淡，但配合「标题纯白 + 时间戳提亮」已是三重视觉信号。 */
 .wsb-row.wsb-current {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
 }
-.wsb-row.wsb-current::before {
-  content: '';
-  position: absolute;
-  left: 3px;
-  top: 6px;
-  bottom: 6px;
-  width: 2px;
-  border-radius: 2px;
-  /* 白 65%：纯白会比标题还亮，视线先被吸到边缘而不是标题上，形成两个焦点。 */
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 65%, transparent);
-}
+.wsb-row.wsb-current::before { display: none; }
 .wsb-row.wsb-2l { height: 42px; align-items: center; }
 .wsb-status {
   flex: none;
