@@ -625,7 +625,10 @@ const CSS = `
   font-size: 12px;
   line-height: 18px;
   font-weight: 650;
-  color: var(--dsw-alias-label-secondary);
+  /* 降一档到白 58%：组头和当前会话都用「白」的话，「白 = 当前位置」这条
+     语义就不成立了 —— 组头是结构性导航，当前会话是状态焦点，必须能分开。
+     组头靠「加粗 + 文件夹图标 + 计数」维持结构感，亮度让给当前会话。 */
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 58%, transparent);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -675,7 +678,9 @@ const CSS = `
   user-select: none;
 }
 @media (hover: hover) {
-  .wsb-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+  /* hover 降到白 6%：出厂的 interactive-bg-hover 是白 8%，与当前会话的 12% 太近，
+     「卡住的 hover」和「当前会话」分不开。选中态是持久状态，必须明显强于 hover。 */
+  .wsb-row:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent); }
 }
 /* 骨架视图的会话行整体缩进（2026-11-19 Leo 拍板 B）：
    分组感靠几何缩进表达。会话文字起点比组名右移 9px，
@@ -701,27 +706,27 @@ const CSS = `
       和 hover（白 8%、无描边）拉开一个量级。
    3) 竖条用 border-left 实现（inset box-shadow 的直边是方的、贴死边缘），
       配合行本身的 12px 圆角会切掉左角，所以单独画一个绝对定位的伪元素。 */
+/* 当前会话：一层底色 + 一根细竖条，两个信号，不再叠第三个。
+   上一版是「白 26% 底块 + 1px 描边 + 3px 纯白竖条」三重装饰，问题：
+   - 描边是 border 的肌肉记忆，零信息量，删掉无损
+   - 26% 底色接近「新会话」CTA 按钮的亮度，两块灰板互相抢
+   - 3px 纯白竖条是全侧栏最亮的元素，比 logo 还亮，层级颠倒
+   - 直竖条撞 12px 圆角药丸，内缩后留一条说不清用途的缝
+   现在：白 12% 底（参考 VS Code 10% / ChatGPT 12–15%，且低于 CTA）+
+   2px 竖条白 65%、上下各缩进 6px 不顶圆角。 */
 .wsb-row.wsb-current {
-  /* 上下各让 2px：DSH 基线是 32px 行紧挨着 32px 行（margin 0），普通行没底色时
-     没问题，但选中行有实色块，紧贴相邻行会显得被挤压。给选中行单独让 2px，
-     不影响整列密度。 */
-  margin-block: 2px;
-  /* 底块要成立就得真的「是块」：白 26% + 1px 描边 0.14。
-     白 20% 时在深色底上只像「隐约有一层」，要凑近才看得清圆角轮廓。 */
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 26%, transparent);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
 }
 .wsb-row.wsb-current::before {
   content: '';
   position: absolute;
-  left: 2px;
-  top: 7px;
-  bottom: 7px;
-  width: 3px;
-  border-radius: 3px;
-  /* 白 80% 而不是纯白：纯白会比标题还亮，视线先被吸到边缘而不是标题上，
-     形成两个焦点。降到 80% 后竖条仍然一眼可见，但不抢标题。 */
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 80%, transparent);
+  left: 3px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 2px;
+  /* 白 65%：纯白会比标题还亮，视线先被吸到边缘而不是标题上，形成两个焦点。 */
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 65%, transparent);
 }
 .wsb-row.wsb-2l { height: 42px; align-items: center; }
 .wsb-status {
