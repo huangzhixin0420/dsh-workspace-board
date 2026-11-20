@@ -690,13 +690,36 @@ const CSS = `
 .wsb-row:not(.wsb-2l) .wsb-status {
   margin-left: 1px;
 }
-/* 当前会话：底色抬到 14% 白 + 左缘 2px 中性强调条。
-   原来只有 8% 底色，扫视时几乎只靠「文字变白」识别，底色几乎不可见。
-   强调条用中性白而不是品牌蓝：蓝色已经专属「进行中」状态图标，
-   蓝色同时表示两个不同语义会互相稀释。 */
+/* 当前会话：卡片化高亮。
+   设计原则 —— 用「结构差异」而不是「强度差异」表达选中：
+   强度差异（底色深一点、字重加一点）在深色底上很难被眼睛捕捉；
+   结构差异（实心块 + 内描边 + 圆头竖条）是一眼可辨的「另一个东西」。
+
+   1) 左缘 3px 圆头竖条（中性白）：品牌蓝已专属「进行中」状态图标，
+      两个语义用同一颜色会互相稀释。
+   2) 底色白 16% + 内描边 rgba(255,255,255,0.10)：形成卡片边界，
+      和 hover（白 8%、无描边）拉开一个量级。
+   3) 竖条用 border-left 实现（inset box-shadow 的直边是方的、贴死边缘），
+      配合行本身的 12px 圆角会切掉左角，所以单独画一个绝对定位的伪元素。 */
 .wsb-row.wsb-current {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
-  box-shadow: inset 2px 0 0 0 var(--dsw-alias-label-primary);
+  /* 上下各让 2px：DSH 基线是 32px 行紧挨着 32px 行（margin 0），普通行没底色时
+     没问题，但选中行有实色块，紧贴相邻行会显得被挤压。给选中行单独让 2px，
+     不影响整列密度。 */
+  margin-block: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 20%, transparent);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11);
+}
+.wsb-row.wsb-current::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 3px;
+  /* 白 80% 而不是纯白：纯白会比标题还亮，视线先被吸到边缘而不是标题上，
+     形成两个焦点。降到 80% 后竖条仍然一眼可见，但不抢标题。 */
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 80%, transparent);
 }
 .wsb-row.wsb-2l { height: 42px; align-items: center; }
 .wsb-status {
@@ -772,11 +795,16 @@ const CSS = `
 .wsb-row.wsb-2l .wsb-title { color: var(--dsw-alias-label-primary); }
 .wsb-row.wsb-2l .wsb-title { font-size: 13.5px; line-height: 17px; }
 .wsb-row.wsb-current .wsb-title {
-  /* 激活会话靠底色 + 亮度表达，字重保持 500 —— 组头（650）必须是全列表最粗的，
-     否则激活行与组头撞在一起，「最粗最亮 = 组头」的规则就有例外。 */
+  /* 「粗」这一档留给组头（650）独占 —— 组头是结构性元素，当前会话是状态元素。
+     当前会话靠「纯白 + 卡片化底色 + 竖条」三个信号表达选中，
+     不靠字重，避免和组头撞成同一档（会话名与组名同名时尤其明显）。 */
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
+/* 当前会话的时间戳也从 tertiary 提到 secondary —— 时间戳是判断
+   「这条有多旧」的关键信息，激活行里它不该是列表里最弱的元素。 */
+.wsb-row.wsb-current .wsb-time { color: var(--dsw-alias-label-secondary); }
+.wsb-row.wsb-current .wsb-sub { color: var(--dsw-alias-label-secondary); }
 .wsb-sub {
   display: flex;
   align-items: center;
