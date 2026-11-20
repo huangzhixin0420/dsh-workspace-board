@@ -871,7 +871,7 @@ const CSS = `
   padding: 0 12px;
   border: 0;
   border-radius: var(--dsw-radius-sm);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 20%, var(--dsw-alias-surface-default, #22252a));
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 20%, var(--dsw-menu-surface-fill));
   color: var(--dsw-alias-label-on-color);
   font: 500 11.5px/1 inherit;
   font-family: inherit;
@@ -913,7 +913,7 @@ const CSS = `
   padding: 4px;
   border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-layer-2);
-  box-shadow: 0 0 0 1px var(--dsw-alias-border-l2), 0 12px 28px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--dsw-elevation-panel);
 }
 .wsb-menu-label {
   padding: 4px 6px 5px;
@@ -950,8 +950,8 @@ const CSS = `
    - 也不直接用纯品牌蓝底 + 白字：那是 3.37:1，10.5px 小字达不到 AA 的 4.5:1。
      混入 20% 蓝后是 11.66:1，既清楚又不像纯蓝块那样抢眼。 */
 .wsb-range.is-on {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 20%, var(--dsw-alias-surface-default, #22252a));
-  color: #fff;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 20%, var(--dsw-menu-surface-fill));
+  color: var(--dsw-alias-label-primary);
 }
 .wsb-range-n { font-style: normal; font-size: 9.5px; opacity: 0.6; font-variant-numeric: tabular-nums; }
 .wsb-menu-sep { height: 1px; margin: 4px; background: var(--dsw-alias-border-l2); }
@@ -1008,9 +1008,18 @@ const CSS = `
   width: 232px;
   padding: 8px;
   border-radius: var(--dsw-radius-lg, 8px);
-  background: var(--dsw-alias-surface-raised, #22252a);
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.42);
-  border: 1px solid var(--dsw-alias-border-subtle, rgba(255, 255, 255, 0.08));
+  /* --dsw-menu-surface-fill / --dsw-elevation-panel / --dsw-alias-border-l1
+     这三个 token 在 DSH 的深浅两套调色板里都有定义且值会自动翻转。
+     之前用的 --dsw-alias-surface-raised / --dsw-alias-surface-default /
+     --dsw-alias-border-subtle 根本不存在，fallback 写死了深灰，
+     于是亮色模式下弹窗仍是深色。 */
+  /* --dsw-menu-surface-fill 亮色下是 #fcfdfeb3（70% 透明），底下的会话列表会透出来，
+     文字和控件叠在一起看不清。叠一层 backdrop-filter 把它压实。 */
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  box-shadow: var(--dsw-elevation-panel);
+  border: 1px solid var(--dsw-alias-border-l1);
 }
 .wsb-panel-row {
   display: flex;
@@ -1039,7 +1048,10 @@ const CSS = `
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  /* 用 secondary 而不是 tertiary：亮色主题下 tertiary 是 #81858c，在近白面板上
+     只有 3.64:1，低于 AA 的 4.5:1（实测）。secondary 是 #61666b → 5.69:1。
+     两套主题都由 token 自动翻转。 */
+  color: var(--dsw-alias-label-secondary);
   font-size: 11px;
   line-height: 20px;
   text-align: center;
@@ -1057,8 +1069,10 @@ const CSS = `
   height: 22px;
   padding: 0 4px;
   border-radius: 4px;
-  border: 1px solid var(--dsw-alias-border-subtle, rgba(255, 255, 255, 0.1));
-  background: var(--dsw-alias-surface-default, #1b1d21);
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: blur(12px) saturate(1.4);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
   color: var(--dsw-alias-label-primary);
   font-size: 11px;
   font-family: inherit;
@@ -1070,12 +1084,19 @@ const CSS = `
   width: 30px;
   height: 17px;
   padding: 0;
-  border: none;
+  /* off 态轨道要有边界：亮色主题下 interactive-bg-hover 是 #2631480f（几乎透明），
+     白滑块在浅底上看不出开关状态。用 border-l2 描边，两套主题都会翻转。 */
+  border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 9px;
-  background: var(--dsw-alias-interactive-bg-hover);
+  /* off 态用 border-l2 做底色（在两套主题里都会翻成可见的中性灰），
+     比 interactive-bg-hover 稳 —— 后者亮色主题下几乎透明。 */
+  background: var(--dsw-alias-border-l2);
   cursor: pointer;
 }
-.wsb-switch.is-on { background: var(--dsw-alias-brand-primary-new-colorprimary-new-color); }
+.wsb-switch.is-on {
+  background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  border-color: transparent;
+}
 .wsb-switch-knob {
   position: absolute;
   top: 2px;
@@ -1083,7 +1104,12 @@ const CSS = `
   width: 13px;
   height: 13px;
   border-radius: 50%;
+  /* 开关滑块叠在品牌蓝底上，两套主题都应是白色 —— 这里不能用
+     label-primary（亮色主题下它是深色，蓝底上会看不见）。 */
   background: #fff;
+  /* 一点投影把滑块从轨道上「抬」起来：亮色主题下白滑块压在近白的
+     浅灰轨道上，不加阴影会糊成一片、看不出开关状态。 */
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   transition: transform 0.14s ease;
 }
 .wsb-switch.is-on .wsb-switch-knob { transform: translateX(13px); }
