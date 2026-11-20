@@ -1,9 +1,26 @@
 {
   "name": "dsh-workspace-board",
-  "version": "0.1.0",
-  "private": true,
+  "version": "1.0.0",
   "description": "DSH Web GUI 侧栏会话面板：按工作区分组的骨架视图 + 跨工作区时间线，替代出厂 WorkspaceBrowser。",
+  "license": "MIT",
+  "author": "huangzhixin0420",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/huangzhixin0420/dsh-workspace-board.git"
+  },
+  "homepage": "https://github.com/huangzhixin0420/dsh-workspace-board#readme",
+  "bugs": {
+    "url": "https://github.com/huangzhixin0420/dsh-workspace-board/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "sidebar",
+    "workspace",
+    "sessions"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -48,5 +65,6 @@
         "web"
       ]
     }
-  }
+  },
+  "private": true
 }
