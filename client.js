@@ -706,8 +706,10 @@ const CSS = `
      没问题，但选中行有实色块，紧贴相邻行会显得被挤压。给选中行单独让 2px，
      不影响整列密度。 */
   margin-block: 2px;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 20%, transparent);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11);
+  /* 底块要成立就得真的「是块」：白 26% + 1px 描边 0.14。
+     白 20% 时在深色底上只像「隐约有一层」，要凑近才看得清圆角轮廓。 */
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 26%, transparent);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 .wsb-row.wsb-current::before {
   content: '';
