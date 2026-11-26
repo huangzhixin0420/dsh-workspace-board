@@ -139,8 +139,10 @@
           ? jsxs('div', { className: 'wsb-main', children: [
               jsx('span', { className: 'wsb-title', title: row.title, children: row.title }),
               jsxs('span', { className: 'wsb-sub', children: [
-                showWorkspace && row.workspaceId !== model.UNGROUPED_ID
-                  ? jsx('span', { className: 'wsb-sub-ws', children: row.workspaceTitle })
+                showWorkspace
+                  ? jsx('span', { className: 'wsb-sub-ws', children: row.workspaceId === model.UNGROUPED_ID
+                    ? props.t('group.ungrouped')
+                    : row.workspaceTitle })
                   : null,
                 jsx('span', { className: 'wsb-sub-time', children: row.time }),
               ] }),
@@ -617,7 +619,11 @@
                 return jsx(SessionRow, {
                   key: row.id,
                   row: row,
-                  twoLine: true,
+                  // 双行只在「跨工作区时间线」用 —— 那里副行带工作区名，是真信息。
+                  // 单工作区视图全是同一个组，副行只剩时间戳，双行既浪费空间，
+                  // 又让时间戳孤零零落在第二行右下（与骨架视图割裂）。
+                  // → 单工作区走单行，样式与骨架视图完全一致（2026-11-26 Leo 拍板方案 B）。
+                  twoLine: scopeId === null,
                   showWorkspace: scopeId === null,
                   current: row.id === currentId,
                   open: open,
@@ -682,6 +688,9 @@
             : results.items.map(function (item) {
                 var meta = list.byId[item.sessionId]
                 var title = meta !== undefined && meta.title ? meta.title : item.sessionId
+                // 搜索结果不在时间范围过滤里，不能从 projected.rows 反查工作区
+                // （那批已按 timeRange 裁过）。直接用 workspaces 的 sessionIds 映射。
+                var owner = model.resolveWorkspace(workspaces, item.sessionId)
                 return jsx(SessionRow, {
                   key: item.sessionId,
                   row: {
@@ -689,10 +698,12 @@
                     title: title,
                     updatedAt: meta !== undefined ? meta.updatedAt : now,
                     state: SESSION_STATE.IDLE,
-                    workspaceTitle: '',
-                    time: '',
+                    workspaceId: owner.id,
+                    workspaceTitle: owner.title,
+                    time: meta !== undefined ? meta.time : '',
                   },
                   twoLine: true,
+                  showWorkspace: true,
                   current: false,
                   open: open,
                   getTriggerProps: getTriggerProps,

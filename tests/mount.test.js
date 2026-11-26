@@ -127,6 +127,42 @@ test('标题栏按钮注入 navigation，供 startSession 使用', () => {
   assert.equal(typeof injected.navigation.startSession, 'function')
 })
 
+test('单工作区视图走单行渲染，跨工作区时间线保持双行', () => {
+  // 渲染分支在 client.src.js 里，本次改的是「时间线分支」的两行传参：
+  //   twoLine: scopeId === null
+  // scopeId === null → 跨工作区时间线，副行带工作区名 → 双行
+  // scopeId !== null → 单工作区，副行只剩时间戳 → 单行（与骨架视图一致）
+  // 这条断言锁住这个契约：单工作区视图不能再退回双行。
+  const source = readFileSync(join(root, 'client.src.js'), 'utf8')
+  assert.match(
+    source,
+    /twoLine: scopeId === null/,
+    '时间线分支的 twoLine 必须由 scopeId 决定：null=跨工作区双行，非 null=单工作区单行',
+  )
+  // 单行渲染时副行里的工作区名必须隐藏（单工作区视图里它是冗余的）
+  assert.match(source, /showWorkspace: scopeId === null/, '工作区名只在跨工作区时间线显示')
+})
+
+test('未分组会话在时间线副行显示「未分组」而不是留空', () => {
+  // 副行只有时间戳、没工作区名时，视觉上是「两行高度、副行留空」——
+  // 未分组会话在跨工作区时间线里必须显式显示「未分组」。
+  const source = readFileSync(join(root, 'client.src.js'), 'utf8')
+  assert.match(
+    source,
+    /row\.workspaceId === model\.UNGROUPED_ID[\s\S]{0,120}props\.t\('group\.ungrouped'\)/,
+    '未分组会话的副行必须用 group.ungrouped 兜底，不能留空',
+  )
+})
+
+test('搜索结果的工作区归属走 resolveWorkspace，不依赖时间范围过滤', () => {
+  const source = readFileSync(join(root, 'client.src.js'), 'utf8')
+  assert.match(
+    source,
+    /model\.resolveWorkspace\(workspaces, item\.sessionId\)/,
+    '搜索结果必须用 resolveWorkspace 解析工作区（projected.rows 已按 timeRange 裁过，不能用）',
+  )
+})
+
 test('字典以 zh 与 en 两门基线语注册', () => {
   const client = loadClient()
   const ctx = makeCtx()

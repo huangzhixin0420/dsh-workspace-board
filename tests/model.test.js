@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import {
   SESSION_STATE, sessionState, inTimeRange, timelineBucket, relativeTimeText,
   projectRows, deriveSkeleton, deriveTimeline, countByRange, countByWorkspace,
+  resolveWorkspace, UNGROUPED_ID,
 } from '../lib/model.js'
 
 const NOW = new Date(2026, 10, 18, 12, 0, 0).getTime()
@@ -240,4 +241,19 @@ test('骨架视图：未分组组同样遵守「活跃优先 + 当前会话必�
   const ug = groups.find(g => g.ungrouped === true)
   assert.equal(ug.rows.length, 2)
   assert.ok(ug.rows.some(r => r.id === 'loose-cur'))
+})
+
+test('resolveWorkspace 按 sessionIds 找到归属工作区', () => {
+  const workspaces = [
+    w('ws1', ['s1', 's2']),
+    w('ws2', ['s3']),
+  ]
+  assert.deepEqual(resolveWorkspace(workspaces, 's2'), { id: 'ws1', title: '工作区 ws1' })
+  assert.deepEqual(resolveWorkspace(workspaces, 's3'), { id: 'ws2', title: '工作区 ws2' })
+})
+
+test('resolveWorkspace 找不到归属时返回未分组标识', () => {
+  const workspaces = [w('ws1', ['s1'])]
+  assert.deepEqual(resolveWorkspace(workspaces, 'nope'), { id: UNGROUPED_ID, title: '' })
+  assert.deepEqual(resolveWorkspace([], 's1'), { id: UNGROUPED_ID, title: '' })
 })

@@ -280,6 +280,24 @@ function projectRows(input) {
  * @param {string} [currentId] - 当前打开的会话标识
  * @returns {object[]} 组模型数组
  */
+/**
+ * 查某个会话归属的工作区。
+ * 给搜索结果用：搜索结果不在时间范围过滤里，
+ * 不能靠 projectRows 的 rows（那批已按 timeRange 裁过），
+ * 直接从 workspaces 的 sessionIds 建映射。
+ * @param {Array} workspaces - 工作区列表（每项含 id/title/sessionIds）
+ * @param {string} sessionId - 会话 id
+ * @returns {{id: string, title: string}} - 归属的工作区；未归属时 id 为 UNGROUPED_ID
+ */
+function resolveWorkspace(workspaces, sessionId) {
+  for (const ws of workspaces) {
+    if (ws.sessionIds.indexOf(sessionId) !== -1) {
+      return { id: ws.id, title: ws.title }
+    }
+  }
+  return { id: UNGROUPED_ID, title: '' }
+}
+
 function deriveSkeleton(workspaces, byWorkspace, currentId, ungroupedRows, idleKeep = 1) {
   const groups = []
   // 「未分组」组：不属于任何工作区的会话（出厂 WorkspaceBrowser 也单列一组）。
@@ -398,7 +416,7 @@ function countByWorkspace(sessions, workspaces, archivedIds, timeRange, now) {
   return counts
 }
 
-    return { UNGROUPED_ID, SESSION_STATE, TIME_RANGES, TIME_RANGES_ORDER, TIMELINE_BUCKETS, sessionState, startOfDay, inTimeRange, timelineBucket, relativeTimeText, projectRows, deriveSkeleton, deriveTimeline, countByRange, countByWorkspace }
+    return { UNGROUPED_ID, SESSION_STATE, TIME_RANGES, TIME_RANGES_ORDER, TIMELINE_BUCKETS, sessionState, startOfDay, inTimeRange, timelineBucket, relativeTimeText, projectRows, resolveWorkspace, deriveSkeleton, deriveTimeline, countByRange, countByWorkspace }
   })()
 
   var locales = (function () {
@@ -1385,8 +1403,10 @@ function rememberSelection(settings, range, scopeId) {
           ? jsxs('div', { className: 'wsb-main', children: [
               jsx('span', { className: 'wsb-title', title: row.title, children: row.title }),
               jsxs('span', { className: 'wsb-sub', children: [
-                showWorkspace && row.workspaceId !== model.UNGROUPED_ID
-                  ? jsx('span', { className: 'wsb-sub-ws', children: row.workspaceTitle })
+                showWorkspace
+                  ? jsx('span', { className: 'wsb-sub-ws', children: row.workspaceId === model.UNGROUPED_ID
+                    ? props.t('group.ungrouped')
+                    : row.workspaceTitle })
                   : null,
                 jsx('span', { className: 'wsb-sub-time', children: row.time }),
               ] }),
@@ -1863,7 +1883,11 @@ function rememberSelection(settings, range, scopeId) {
                 return jsx(SessionRow, {
                   key: row.id,
                   row: row,
-                  twoLine: true,
+                  // 双行只在「跨工作区时间线」用 —— 那里副行带工作区名，是真信息。
+                  // 单工作区视图全是同一个组，副行只剩时间戳，双行既浪费空间，
+                  // 又让时间戳孤零零落在第二行右下（与骨架视图割裂）。
+                  // → 单工作区走单行，样式与骨架视图完全一致（2026-11-26 Leo 拍板方案 B）。
+                  twoLine: scopeId === null,
                   showWorkspace: scopeId === null,
                   current: row.id === currentId,
                   open: open,
@@ -1928,6 +1952,9 @@ function rememberSelection(settings, range, scopeId) {
             : results.items.map(function (item) {
                 var meta = list.byId[item.sessionId]
                 var title = meta !== undefined && meta.title ? meta.title : item.sessionId
+                // 搜索结果不在时间范围过滤里，不能从 projected.rows 反查工作区
+                // （那批已按 timeRange 裁过）。直接用 workspaces 的 sessionIds 映射。
+                var owner = model.resolveWorkspace(workspaces, item.sessionId)
                 return jsx(SessionRow, {
                   key: item.sessionId,
                   row: {
@@ -1935,10 +1962,12 @@ function rememberSelection(settings, range, scopeId) {
                     title: title,
                     updatedAt: meta !== undefined ? meta.updatedAt : now,
                     state: SESSION_STATE.IDLE,
-                    workspaceTitle: '',
-                    time: '',
+                    workspaceId: owner.id,
+                    workspaceTitle: owner.title,
+                    time: meta !== undefined ? meta.time : '',
                   },
                   twoLine: true,
+                  showWorkspace: true,
                   current: false,
                   open: open,
                   getTriggerProps: getTriggerProps,
