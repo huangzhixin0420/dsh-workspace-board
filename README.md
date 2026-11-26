@@ -58,6 +58,29 @@ DSH 客户端没有公开的持久化 store API —— 出厂的 `defineStore({p
 **默认 vs 记住**：「记住上次选择」关闭时用「默认范围/默认工作区」；
 开启且有过选择记录时用上次的选择（默认值只在没有记录时生效）。
 
+## 新建会话入口（三处）
+
+| 位置 | 形态 | 落点 |
+|---|---|---|
+| 骨架视图 · 分组头 `+` | 图标按钮，**触屏常显**、桌面 hover 才显示 | 该分组的工作区 |
+| 单工作区视图 · 区段头 | 图标按钮，在设置齿轮左侧 | 当前 scope 工作区 |
+| 主界面标题栏 | 图标按钮，在侧栏开关右侧 | 当前打开会话所在的工作区 |
+
+前两处走 `uiWorkspace.startSession(workspaceId)`，落点明确。
+
+**标题栏按钮不跟随侧栏 scope** —— `startSession` 的落点语义是
+`workspaceId ?? currentWorkspaceId ?? recent`（当前会话所在工作区 → 最近工作区）。
+网页端拿不到「侧栏当前 scope」（那是出厂浏览器内部的 viewStore，插件够不着），
+所以这一处不去假装能跟随 scope。
+
+**为什么标题栏要 `margin-left: 28px`**：web 端的侧栏开关绝对定位在 `left:12px`、
+宽 28（x=12..40），而 `conversation.header.leading` 槽位从 x=20 起 —— 不让位就压住开关。
+让开后新按钮落在 x=48..76，与开关间隙 8px。
+
+**触屏为什么要常显**：`+` 原本是 hover-only（`.wsb-group-head:hover` 才 `opacity:1`）。
+触屏没有 hover，按钮 `opacity:0` —— 在 DOM 里、能点到，但用户看不见，等于没有。
+现在 `@media (hover: none)` 下常显，桌面端 hover 行为与原密度不变。
+
 ## 安装
 
 ```bash
@@ -91,7 +114,7 @@ dsh-unified wsb-lab-web --port 3099 --no-open
 ## 开发
 
 ```bash
-node --test tests/*.test.js   # 33 项测试：逻辑层 + 挂载模拟 + 设置持久化
+node --test tests/*.test.js   # 35 项测试：逻辑层 + 挂载模拟 + 设置持久化 + 槽位注册
 node build.mjs                # 从 client.src.js + lib/ 生成单文件 client.js
 ```
 
@@ -124,4 +147,11 @@ node build.mjs                # 从 client.src.js + lib/ 生成单文件 client.
 替代方案：
 
 - 搜索：插件自己实现了（250ms 防抖，走 `sessions.search`）
-- 新建会话：分组头的 `+` 与菜单里的 `+` 都调 `uiWorkspace.startSession(workspaceId)`
+- 新建会话：分组头的 `+`、菜单里的 `+`、单工作区区段头、主界面标题栏，
+  全部调 `uiWorkspace.startSession(workspaceId)`
+
+另补一处出厂能力缺位：网页端主界面标题栏本就没有新建会话按钮
+（出厂 `HeaderLeadingControls` 的按钮带 `desktop &&` 门禁，而 `desktop` 判据是
+`<html data-platform>` —— 该属性只有 Electron 桌面端才打，纯网页恒 `false`）。
+本插件注册 `conversation.header.leading`（single / root，出厂只声明不用、
+实测 DOM 存在但 0 子节点、无人占用）补上这个入口。
