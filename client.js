@@ -648,6 +648,11 @@ const CSS = `
   font-variant-numeric: tabular-nums;
 }
 .wsb-group-spacer { flex: 1; }
+/* 分组头的「+」：常显，无 hover 效果。
+   原先是 hover-only（组头悬停才 opacity:1），触屏用户根本看不到这个入口
+   （2026-11-26 手机端报障）。现在任何时候都在，且按钮自身不再有悬停反馈 ——
+   十行分组各挂一个灰「+」已经够密，再叠一层底色变化只会更吵。
+   （2026-11-26 Leo 拍板：去掉 hover 效果） */
 .wsb-group-add {
   flex: none;
   width: 20px;
@@ -660,17 +665,7 @@ const CSS = `
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  opacity: 0;
-}
-.wsb-group-head:hover .wsb-group-add { opacity: 1; }
-/* 触屏没有 hover：分组头的「+」必须常显，否则触屏用户永远看不到这个入口
-   （2026-11-26 手机端报障）。桌面端保持 hover 才显示，不改原有密度。 */
-@media (hover: none) {
-  .wsb-group-add { opacity: 1; }
-}
-.wsb-group-add:hover {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
-  color: var(--dsw-alias-label-primary);
+  opacity: 1;
 }
 
 /* ---- 新建会话图标按钮（单工作区区段头 + 主界面标题栏） ---- */
@@ -1032,10 +1027,7 @@ const CSS = `
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
 }
-.wsb-menu-add:hover {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
-  color: var(--dsw-alias-label-primary);
-}
+/* 菜单里的「+」同样不带 hover 反馈（与分组头一致，2026-11-26 Leo 拍板） */
 
 /* ---- 设置面板 ---- */
 .wsb-panel {

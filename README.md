@@ -77,9 +77,12 @@ DSH 客户端没有公开的持久化 store API —— 出厂的 `defineStore({p
 宽 28（x=12..40），而 `conversation.header.leading` 槽位从 x=20 起 —— 不让位就压住开关。
 让开后新按钮落在 x=48..76，与开关间隙 8px。
 
-**触屏为什么要常显**：`+` 原本是 hover-only（`.wsb-group-head:hover` 才 `opacity:1`）。
-触屏没有 hover，按钮 `opacity:0` —— 在 DOM 里、能点到，但用户看不见，等于没有。
-现在 `@media (hover: none)` 下常显，桌面端 hover 行为与原密度不变。
+**分组头的「+」为什么常显且没有 hover 反馈**：`+` 原本是 hover-only
+（`.wsb-group-head:hover` 才 `opacity:1`）。触屏没有 hover，按钮 `opacity:0` ——
+在 DOM 里、能点到，但用户看不见，等于没有。
+后来干脆统一：桌面端与触屏都常显，按钮自身也不再叠 hover 底色 ——
+十行分组各挂一个灰「+」已经够密，再叠一层变化只会更吵（2026-11-26 Leo 拍板）。
+scope 下拉菜单里的「+」同样不带 hover 反馈。
 
 ## 安装
 
