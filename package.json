@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-board",
-  "version": "1.0.0",
+  "version": "1.1.2",
   "description": "DSH Web GUI 侧栏会话面板：按工作区分组的骨架视图 + 跨工作区时间线，替代出厂 WorkspaceBrowser。",
   "license": "MIT",
   "author": "huangzhixin0420",
