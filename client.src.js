@@ -42,6 +42,9 @@
       var IconPlusOutlineRegular = primitives.IconPlusOutlineRegular
       var IconChevronDownOutlineRegular = primitives.IconChevronDownOutlineRegular
       var IconSettingsOutlineRegular = primitives.IconSettingsOutlineRegular
+      // 「新建会话」图标：出厂 ui-workspace 的工作区行用它，语义与本插件一致。
+      // 注意：侧栏顶部那个「⊕ 新会话」按钮用的是品牌 Logo，不是图标 —— 别从那儿克隆。
+      var IconNewChatOutlineRegular = primitives.IconNewChatOutlineRegular
 
       // 纯逻辑层：直接内联（单文件插件无需打包器）。
       var model = require('./lib/model.js')
@@ -68,6 +71,27 @@
               children: jsx(IconSearchOutlineRegular, { size: 18 }),
             }),
           ],
+        })
+      }
+
+      /**
+       * 新建会话图标按钮（28×28）。
+       * 用于单工作区区段头与主界面标题栏 —— 这两处此前都没有任何显式的新建入口，
+       * 手机端进入具体工作区后等于无路可走（2026-11-26 报障）。
+       * @param {object} props - 组件 props
+       * @returns {object} React 节点
+       */
+      function NewSessionButton(props) {
+        return jsx('button', {
+          type: 'button',
+          className: 'wsb-icon-new' + (props.className !== undefined ? ' ' + props.className : ''),
+          'aria-label': props.label,
+          title: props.label,
+          onClick: function (event) {
+            if (event !== undefined && typeof event.stopPropagation === 'function') event.stopPropagation()
+            props.onClick()
+          },
+          children: jsx(IconNewChatOutlineRegular, { size: 16 }),
         })
       }
 
@@ -699,6 +723,14 @@
               ],
             }),
             jsx('span', { key: 'spacer', className: 'wsb-head-spacer' }),
+            // 单工作区视图：在该工作区新建会话。
+            // 骨架视图（scopeId === null）不放 —— 那里每个分组头自己带「+」，
+            // 再加一个反而不知道该落到哪个工作区。
+            scopeId === null || scopeId === model.UNGROUPED_ID ? null : jsx(NewSessionButton, {
+              key: 'new',
+              label: t('action.newSessionIn', { name: scopeName }),
+              onClick: function () { startSession(scopeId) },
+            }),
             jsx('button', {
               key: 'settings',
               className: 'wsb-icon-btn' + (panelOpen ? ' is-on' : ''),
@@ -735,6 +767,25 @@
        * 插件入口：注册 slot 条目。
        * @param {object} ctx - 客户端根 Context
        */
+      /**
+       * 主界面标题栏的新建会话按钮。
+       *
+       * 挂在 `conversation.header.leading`（single / root）—— 这个槽位出厂只声明不用，
+       * 实测 DOM 存在但 0 子节点、无人占用，所以注册不会撞车。
+       * 落点是**当前打开会话所在的工作区**（uiWorkspace.startSession 的
+       * `workspaceId ?? currentWorkspaceId ?? recent` 语义）：网页端拿不到侧栏 scope
+       * （那是出厂浏览器内部的 viewStore，插件够不着），所以不假装能跟随 scope。
+       * @param {object} props - 组件 props
+       * @returns {object} React 节点
+       */
+      function TitleNewSessionButton(props) {
+        return jsx(NewSessionButton, {
+          className: 'wsb-title-new',
+          label: props.t('action.newSessionTitle'),
+          onClick: function () { props.navigation.startSession() },
+        })
+      }
+
       function apply(ctx) {
         ctx.effect(function () {
           return ctx.locale.register(NS, { zh: locales.zh, en: locales.en })
@@ -760,6 +811,23 @@
             }, WorkspaceBoard)
           })
         }, 'workspace-board: 接管侧栏会话区段')
+
+        // 主界面标题栏：补一个新建会话按钮。
+        // 网页端标题栏此前没有任何新建入口（出厂 HeaderLeadingControls 的按钮带
+        // `desktop &&` 门禁，data-platform 只有 Electron 桌面端才打）。
+        ctx.effect(function () {
+          return ctx.slots.inject('conversation.header.leading', function () {
+            return ctx.slots.register({
+              name: 'conversation.header.leading',
+              locale: NS,
+              inject: function () {
+                return {
+                  navigation: navigation,
+                }
+              },
+            }, TitleNewSessionButton)
+          })
+        }, 'workspace-board: 标题栏新建会话按钮')
       }
 
       exports.apply = apply

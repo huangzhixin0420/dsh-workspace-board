@@ -40,6 +40,7 @@ function loadClient() {
         IconSearchOutlineRegular: 'SearchIcon',
         IconPlusOutlineRegular: 'PlusIcon',
         IconChevronDownOutlineRegular: 'ChevronIcon',
+        IconNewChatOutlineRegular: 'NewChatIcon',
       }
     }
     throw new Error(`未预期的 require：${name}`)
@@ -100,6 +101,30 @@ test('apply 注册 sidebar.workspaces，priority = -1，且不声明 children', 
   assert.equal(entry.options.children, undefined, '不能声明 children：出厂已声明那 5 个子槽')
   assert.equal(entry.options.locale, 'workspaceBoard')
   assert.equal(typeof entry.component, 'function')
+})
+
+test('apply 注册 conversation.header.leading（标题栏新建会话入口）', () => {
+  const client = loadClient()
+  const ctx = makeCtx()
+  client.apply(ctx)
+  for (const fn of ctx.effects) fn()
+  const entry = ctx.registered.find(r => r.options.name === 'conversation.header.leading')
+  assert.notEqual(entry, undefined, '未注册 conversation.header.leading')
+  assert.equal(entry.options.locale, 'workspaceBoard')
+  assert.equal(typeof entry.component, 'function')
+  // 该槽是 single：不能声明 children，也不需要 priority（出厂未占用）
+  assert.equal(entry.options.children, undefined, '不该声明 children')
+})
+
+test('标题栏按钮注入 navigation，供 startSession 使用', () => {
+  const client = loadClient()
+  const ctx = makeCtx()
+  client.apply(ctx)
+  for (const fn of ctx.effects) fn()
+  const entry = ctx.registered.find(r => r.options.name === 'conversation.header.leading')
+  const injected = entry.options.inject()
+  assert.notEqual(injected.navigation, undefined, '标题栏按钮需要 navigation 服务')
+  assert.equal(typeof injected.navigation.startSession, 'function')
 })
 
 test('字典以 zh 与 en 两门基线语注册', () => {
