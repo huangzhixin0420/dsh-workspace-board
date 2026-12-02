@@ -109,3 +109,22 @@ test('记一次选择：写入 lastRange/lastScope', () => {
   assert.equal(s.lastRange, 'week')
   assert.equal(s.lastScope, 'ws-3')
 })
+
+test('读设置：lastScope 纯空白回落 null，超长（201）回落 null，200 字符保留', () => {
+  const stBlank = fakeStorage({ [STORAGE_KEY]: JSON.stringify({ lastScope: '   ' }) })
+  assert.equal(readSettings(stBlank).lastScope, null, '纯空白必须回落全部工作区')
+
+  const long201 = 'a'.repeat(201)
+  const stLong = fakeStorage({ [STORAGE_KEY]: JSON.stringify({ lastScope: long201 }) })
+  assert.equal(readSettings(stLong).lastScope, null, '超 200 字必须回落全部工作区')
+
+  const max200 = 'a'.repeat(200)
+  const stMax = fakeStorage({ [STORAGE_KEY]: JSON.stringify({ lastScope: max200 }) })
+  assert.equal(readSettings(stMax).lastScope, max200, '200 字在界内，必须保留')
+
+  // 非法 lastScope 不能把 initialScope 带进首帧空视图
+  const initBlank = initialScope(readSettings(stBlank))
+  assert.equal(initBlank.scopeId, null)
+  const initLong = initialScope(readSettings(stLong))
+  assert.equal(initLong.scopeId, null)
+})

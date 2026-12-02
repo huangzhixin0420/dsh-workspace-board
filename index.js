@@ -7,10 +7,10 @@
 
 /**
  * 插件的服务端入口。
- * @param {object} ctx - 服务端根 Context
+ * 本插件无服务端状态，只满足挂载契约：不注册服务、不持有状态、不做任何副作用。
  */
-export function apply(ctx) {
-  ctx.provide('workspaceBoard', {})
+export function apply() {
+  // 空实现：挂载契约要求有 apply，但插件一切逻辑都在客户端。
 }
 
 export const inject = []

@@ -55,7 +55,21 @@
       var SESSION_STATE = model.SESSION_STATE
 
       /**
+       * 折叠态点搜索的一次性意图标记。
+       * rail 阶段内层 WorkspaceBoardWide 已卸载，拿不到它的 setSearchToggle；
+       * 外层又被性能要求约束成无 hooks，于是把「展开后把搜索框打开」的意图
+       * 寄存在这个模块级变量里，由随后挂载的内层在 mount effect 中消费。
+       * @type {boolean}
+       */
+      var railSearchPending = false
+
+      /**
        * 折叠态（rail）只渲染一个搜索按钮：56px 宽塞不下列表。
+       *
+       * C1：原实现调出厂的请求搜索注入 props，但那是 WorkspaceBrowserInjected
+       * 的注入 props —— 本插件注册 slot 时没有 inject 它，点一下必抛 TypeError。
+       * 现在只依赖 side bar shell 的 owner props：expandSidebar 展开侧栏，
+       * 再登记「打开搜索」意图给宽屏内层。
        * @param {object} props - 组件 props
        * @returns {object} React 节点
        */
@@ -67,7 +81,11 @@
             jsx('button', {
               className: 'wsb-icon-btn',
               'aria-label': props.t('action.search'),
-              onClick: function () { props.requestSearch() },
+              onClick: function () {
+                if (typeof props.expandSidebar !== 'function') return
+                props.expandSidebar()
+                props.requestOpenSearch()
+              },
               children: jsx(IconSearchOutlineRegular, { size: 18 }),
             }),
           ],
@@ -121,7 +139,11 @@
        * @param {object} props - 行 props
        * @returns {object} React 节点
        */
-      function SessionRow(props) {
+      // C15：先只做浅比较。骨架/时间线行的 row 对象来自 useMemo 投影，
+      // 引用稳定，所以菜单开关、搜索输入等父级重渲染可跳过行渲染；
+      // 搜索结果行是内联字面量、每次都是新引用，memo 对它们无效（数量小，可接受）。
+      // getTriggerProps 的结构不动，浅比较只按 props 引用判断。
+      var SessionRowImpl = function SessionRow(props) {
         var row = props.row
         var twoLine = props.twoLine === true
         // 副行要不要显示工作区名：
@@ -171,6 +193,9 @@
           ],
         })
       }
+      // 真实 React 一定有 memo；这里保留普通组件兜底，避免只有假 react 的
+      // 离线挂载测试因为一个性能优化整片失败。
+      var SessionRow = typeof react.memo === 'function' ? react.memo(SessionRowImpl) : SessionRowImpl
 
       /**
        * 工作区分组头：文件夹 + 名称 + 计数 + 新建按钮。
@@ -270,12 +295,32 @@
       }
 
       /**
-       * 主视图组件：注册进 sidebar.workspaces。
+       * 主视图组件（slot 注册用）：只按 props.wide 分流，不持任何 hooks。
+       *
+       * C10：折叠态此前也照样执行全部 4 个 useMemo（投影/分组/时间线/计数），
+       * 算完丢掉纯浪费。这里拆成无 hooks 的外层 + 承载全部逻辑的宽屏内层，
+       * rail 阶段只渲染一个搜索按钮，投影计算彻底不跑。
        * @param {object} props - slot 组合 props
        * @returns {object} React 节点
        */
       function WorkspaceBoard(props) {
         styles.installStyles(document)
+        if (!props.wide) {
+          return jsx(RailView, {
+            t: props.t,
+            expandSidebar: props.expandSidebar,
+            requestOpenSearch: function () { railSearchPending = true },
+          })
+        }
+        return jsx(WorkspaceBoardWide, props)
+      }
+
+      /**
+       * 宽屏（展开态）主视图：全部 hooks / memo / 渲染都在这里。
+       * @param {object} props - slot 组合 props
+       * @returns {object} React 节点
+       */
+      function WorkspaceBoardWide(props) {
         var t = props.t
 
         // 设置：读 localStorage（读不到就是默认值）。
@@ -289,23 +334,27 @@
         cfgRef.current = cfg
 
         // 首次打开时的范围与工作区：记住开启就用上次，否则用默认值。
-        var initial = settings.initialScope(cfg)
+        // C12：initialScope 内部会 sanitize 一遍，原先每渲染都跑一次；
+        // 移进 useState 初始化器后只在挂载时算一次。
         var viewState = useState('skeleton')
         var view = viewState[0]
         var setView = viewState[1]
-        var rangeState = useState(initial.range)
+        var rangeState = useState(function () { return settings.initialScope(cfg).range })
         var timeRange = rangeState[0]
         var setTimeRange = rangeState[1]
-        var scopeState = useState(initial.scopeId)
+        var scopeState = useState(function () { return settings.initialScope(cfg).scopeId })
         var scopeId = scopeState[0]
         var setScopeId = scopeState[1]
         var menuState = useState(false)
         var menuOpen = menuState[0]
         var setMenuOpen = menuState[1]
         var menuRef = useRef(null)
+        // C2：搜索开关只有这一个状态。此前另有一个 searchOpen 永不置 true，
+        // Esc / × 关的是它，于是真正控制搜索栏的 searchToggle 一直开着，
+        // 表现为「搜索栏关不掉」。现在打开/关闭都只走 searchToggle。
         var searchState = useState(false)
-        var searchOpen = searchState[0]
-        var setSearchOpen = searchState[1]
+        var searchToggle = searchState[0]
+        var setSearchToggle = searchState[1]
         var queryState = useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
@@ -314,11 +363,12 @@
         var setResults = resultsState[1]
         var searchInputRef = useRef(null)
         var searchAbortRef = useRef(null)
-        // 区段头的搜索按钮用这个开关展开搜索框（不走 inject：inject 的工厂在
-        // 组件作用域外，拿不到组件内的 state setter）。
-        var searchToggleState = useState(false)
-        var searchToggle = searchToggleState[0]
-        var setSearchToggle = searchToggleState[1]
+        // C1：折叠态点搜索的「展开后开搜索」意图在模块级变量里，内层挂载时消费。
+        useEffect(function () {
+          if (!railSearchPending) return
+          railSearchPending = false
+          setSearchToggle(true)
+        }, [])
         // 设置面板
         var panelState = useState(false)
         var panelOpen = panelState[0]
@@ -347,13 +397,59 @@
           setCfg(next)
         }, [])
 
+        /**
+         * C7：切换工作区作用域并记忆。菜单「全部工作区」、菜单工作区项、
+         * 分组头 onOpen 原先各自 setScopeId/setView 且漏了 persistSelection，
+         * 导致「记住上次选择」对 scope 永远不生效。统一走这里。
+         */
+        var selectScope = useCallback(function (nextScope, nextView) {
+          setScopeId(nextScope)
+          setView(nextView)
+          persistSelection(timeRange, nextScope)
+        }, [timeRange, persistSelection])
+
+        /**
+         * C2：关闭搜索的唯一出口。关闭 = 收起搜索栏 + 清查询 + 清结果；
+         * C5：同时终止在途请求，避免迟到的旧结果把已关闭的搜索又顶回来。
+         */
+        var closeSearch = useCallback(function () {
+          if (searchAbortRef.current !== null) {
+            searchAbortRef.current.abort()
+            searchAbortRef.current = null
+          }
+          setSearchToggle(false)
+          setQuery('')
+          setResults(null)
+        }, [])
+
         // useContextMenu 是 hook：必须在组件顶层调用一次，把 getTriggerProps 传下去。
         var getTriggerProps = props.useContextMenu().getTriggerProps
         var list = props.useSessions(function (state) { return state })
         var statuses = props.useSessionStatus(function (state) { return state })
         var workspaceSnapshot = props.useWorkspaces(function (state) { return state })
         var panelInfo = props.usePanelInfo(function (info) { return info })
-        var now = Date.now()
+
+        // C9：now 按分钟粒度入 state。此前渲染期直接读当前时间，每次渲染都是
+        // 新值，projected / rangeCounts / workspaceCounts 等 useMemo 全部落空。
+        // 初始化对齐到整分钟，之后用 setTimeout 链对齐下一分钟边界推进，
+        // 分钟内的重渲染 now 保持同一数值，memo 才能命中。
+        var nowState = useState(function () { return Math.floor(Date.now() / 60000) * 60000 })
+        var now = nowState[0]
+        var setNow = nowState[1]
+        useEffect(function () {
+          var timer = null
+          function schedule() {
+            var delay = 60000 - (Date.now() % 60000)
+            timer = setTimeout(function () {
+              setNow(Math.floor(Date.now() / 60000) * 60000)
+              schedule()
+            }, delay)
+          }
+          schedule()
+          return function () {
+            if (timer !== null) clearTimeout(timer)
+          }
+        }, [])
 
         var sessions = useMemo(function () {
           var out = []
@@ -365,6 +461,8 @@
               updatedAt: row.updatedAt,
               origin: row.origin,
               blank: row.blank,
+              // 透传 Host 摘要里的运行标记：状态表未 baseline 时模型层用它兜底。
+              running: row.running,
             })
           }
           return out
@@ -401,8 +499,25 @@
             archivedIds: workspaceSnapshot.archivedSessionIds,
             timeRange: timeRange,
             now: now,
+            t: t,
           })
-        }, [sessions, workspaces, statusFacts, workspaceSnapshot.archivedSessionIds, timeRange, now])
+        }, [sessions, workspaces, statusFacts, workspaceSnapshot.archivedSessionIds, timeRange, now, t])
+
+        // C13（消费侧）：持久化下来的 scopeId 可能指向已删除/改名的工作区。
+        // 等 workspace 列表 ready 后校验：既非 null、非「未分组」、又不在列表里
+        // → 回退「全部工作区」，并把持久化里的非法值一并清掉，避免下次再踩。
+        useEffect(function () {
+          if (workspaceSnapshot.phase !== 'ready') return
+          if (scopeId === null || scopeId === model.UNGROUPED_ID) return
+          var exists = workspaces.some(function (ws) { return ws.id === scopeId })
+          if (exists) return
+          setScopeId(null)
+          var current = cfgRef.current
+          var patch = {}
+          if (current.lastScope === scopeId) patch.lastScope = null
+          if (current.defaultScope === scopeId) patch.defaultScope = null
+          if (Object.keys(patch).length > 0) updateCfg(patch)
+        }, [workspaceSnapshot.phase, workspaces, scopeId, updateCfg])
 
         // 当前打开的会话：主视图保留的那个。必须先于 groups 求值，
         // 因为骨架视图要靠它把当前会话补进列表。
@@ -414,16 +529,22 @@
           return undefined
         }, [list, panelInfo])
 
+        // C11：搜索有结果时列表体由搜索结果替换，分组/时间线算完就丢。
+        // 用 searchActive 在 memo 内部短路，避免每次输入都白跑一轮投影派生。
+        var searchActive = searchToggle && results !== null
+
         var groups = useMemo(function () {
+          if (searchActive) return []
           return model.deriveSkeleton(workspaces, projected.byWorkspace, currentId, projected.ungrouped, cfg.idleKeep)
-        }, [workspaces, projected, currentId, cfg.idleKeep])
+        }, [workspaces, projected, currentId, cfg.idleKeep, searchActive])
 
         var segments = useMemo(function () {
+          if (searchActive) return []
           var rows = scopeId === null
             ? projected.rows
             : projected.rows.filter(function (r) { return r.workspaceId === scopeId })
-          return model.deriveTimeline(rows)
-        }, [projected, scopeId])
+          return model.deriveTimeline(rows, t)
+        }, [projected, scopeId, t, searchActive])
 
         var rangeCounts = useMemo(function () {
           return model.countByRange(sessions, workspaceSnapshot.archivedSessionIds, now)
@@ -443,12 +564,18 @@
           navigation.startSession(workspaceId)
         }, [navigation])
 
-        // 搜索：250ms 防抖，超过一次的结果被新的查询取代
+        // 搜索：250ms 防抖，后一次查询取代前一次。
+        // C5：清空 query 与依赖变化/卸载时都必须 abort 在途请求，
+        // 否则慢请求的旧结果会盖掉新输入（或已关闭的搜索）。
         useEffect(function () {
-          if (!searchOpen && !searchToggle) return undefined
+          if (!searchToggle) return undefined
           var timer = setTimeout(function () {
             var trimmed = query.trim()
             if (trimmed === '') {
+              if (searchAbortRef.current !== null) {
+                searchAbortRef.current.abort()
+                searchAbortRef.current = null
+              }
               setResults(null)
               return
             }
@@ -464,14 +591,20 @@
               setResults({ items: [], hasMore: false, failed: true })
             })
           }, 250)
-          return function () { clearTimeout(timer) }
-        }, [query, searchOpen, searchToggle, props.sessions])
+          return function () {
+            clearTimeout(timer)
+            if (searchAbortRef.current !== null) {
+              searchAbortRef.current.abort()
+              searchAbortRef.current = null
+            }
+          }
+        }, [query, searchToggle, props.sessions])
 
         // 打开搜索时聚焦输入框
         useEffect(function () {
-          if (!searchOpen && !searchToggle) return
+          if (!searchToggle) return
           if (searchInputRef.current !== null) searchInputRef.current.focus()
-        }, [searchOpen, searchToggle])
+        }, [searchToggle])
 
         // 点外面关菜单
         useEffect(function () {
@@ -521,10 +654,6 @@
             ? ungroupedCount
             : (workspaceCounts.get(scopeId) ?? 0)
 
-        if (!props.wide) {
-          return jsx(RailView, { t: t, requestSearch: props.requestSearch })
-        }
-
         var menu = null
         if (menuOpen) {
           var rangeItems = model.TIME_RANGES_ORDER.map(function (key) {
@@ -544,7 +673,7 @@
             return jsxs('div', {
               key: ws.id,
               className: 'wsb-menu-item' + (scopeId === ws.id ? ' is-on' : ''),
-              onClick: function () { setScopeId(ws.id); setView('timeline'); setMenuOpen(false); persistSelection(timeRange, ws.id) },
+              onClick: function () { selectScope(ws.id, 'timeline'); setMenuOpen(false) },
               children: [
                 jsx('span', { key: 'ico', className: 'wsb-menu-ico', children: jsx(IconFolderOpenRegular, { size: 14 }) }),
                 jsx('span', { key: 'name', className: 'wsb-menu-name', children: ws.title }),
@@ -572,7 +701,7 @@
               jsxs('div', {
                 key: 'all',
                 className: 'wsb-menu-item' + (scopeId === null ? ' is-on' : ''),
-                onClick: function () { setScopeId(null); setView('skeleton'); setMenuOpen(false); persistSelection(timeRange, null) },
+                onClick: function () { selectScope(null, 'skeleton'); setMenuOpen(false) },
                 children: [
                   jsx('span', { key: 'ico', className: 'wsb-menu-ico' }),
                   jsx('span', { key: 'name', className: 'wsb-menu-name', children: t('menu.all') }),
@@ -584,76 +713,78 @@
           })
         }
 
-        var body = null
-        if (view === 'skeleton' && scopeId === null) {
-          body = groups.map(function (group) {
-            return jsxs('div', { key: group.id, className: 'wsb-group', children: [
-              jsx(GroupHead, {
-                key: 'head',
-                group: group,
-                t: t,
-                onOpen: function (id) { setScopeId(id); setView('timeline') },
-                onNewSession: startSession,
-              }),
-              group.rows.map(function (row) {
-                return jsx(SessionRow, {
-                  key: row.id,
-                  row: row,
-                  twoLine: false,
-                  current: row.id === currentId,
-                  open: open,
-                  getTriggerProps: getTriggerProps,
+        // C11：搜索激活时不再构造列表体，groups/segments 也已在 memo 里短路。
+        var body = []
+        if (!searchActive) {
+          if (view === 'skeleton' && scopeId === null) {
+            body = groups.map(function (group) {
+              return jsxs('div', { key: group.id, className: 'wsb-group', children: [
+                jsx(GroupHead, {
+                  key: 'head',
+                  group: group,
                   t: t,
-                })
-              }),
-            ] })
-          })
-        } else {
-          body = segments.map(function (segment) {
-            return jsxs(react.Fragment, { key: segment.bucket, children: [
-              jsxs('div', { key: 'd', className: 'wsb-divider', children: [
-                jsx('span', { key: 'l', className: 'wsb-divider-label', children: segment.title }),
-                jsx('i', { key: 'r', className: 'wsb-divider-line' }),
-              ] }),
-              segment.rows.map(function (row) {
-                return jsx(SessionRow, {
-                  key: row.id,
-                  row: row,
-                  // 双行只在「跨工作区时间线」用 —— 那里副行带工作区名，是真信息。
-                  // 单工作区视图全是同一个组，副行只剩时间戳，双行既浪费空间，
-                  // 又让时间戳孤零零落在第二行右下（与骨架视图割裂）。
-                  // → 单工作区走单行，样式与骨架视图完全一致（2026-11-26 Leo 拍板方案 B）。
-                  twoLine: scopeId === null,
-                  showWorkspace: scopeId === null,
-                  current: row.id === currentId,
-                  open: open,
-                  getTriggerProps: getTriggerProps,
-                  t: t,
-                })
-              }),
-            ] })
-          })
+                  onOpen: function (id) { selectScope(id, 'timeline') },
+                  onNewSession: startSession,
+                }),
+                group.rows.map(function (row) {
+                  return jsx(SessionRow, {
+                    key: row.id,
+                    row: row,
+                    twoLine: false,
+                    current: row.id === currentId,
+                    open: open,
+                    getTriggerProps: getTriggerProps,
+                    t: t,
+                  })
+                }),
+              ] })
+            })
+          } else {
+            body = segments.map(function (segment) {
+              return jsxs(react.Fragment, { key: segment.bucket, children: [
+                jsxs('div', { key: 'd', className: 'wsb-divider', children: [
+                  jsx('span', { key: 'l', className: 'wsb-divider-label', children: segment.title }),
+                  jsx('i', { key: 'r', className: 'wsb-divider-line' }),
+                ] }),
+                segment.rows.map(function (row) {
+                  return jsx(SessionRow, {
+                    key: row.id,
+                    row: row,
+                    // 双行只在「跨工作区时间线」用 —— 那里副行带工作区名，是真信息。
+                    // 单工作区视图全是同一个组，副行只剩时间戳，双行既浪费空间，
+                    // 又让时间戳孤零零落在第二行右下（与骨架视图割裂）。
+                    // → 单工作区走单行，样式与骨架视图完全一致（2026-11-26 Leo 拍板方案 B）。
+                    twoLine: scopeId === null,
+                    showWorkspace: scopeId === null,
+                    current: row.id === currentId,
+                    open: open,
+                    getTriggerProps: getTriggerProps,
+                    t: t,
+                  })
+                }),
+              ] })
+            })
+          }
         }
 
-        var empty = body.length === 0
-        if (empty) {
-          body = jsxs('div', { className: 'wsb-empty', children: [
-            jsx('div', { key: 't', className: 'wsb-empty-title', children: t('empty.title') }),
-            jsx('div', { key: 'h', className: 'wsb-empty-hint', children: t('empty.hint') }),
-            jsx('button', {
-              key: 'b',
-              className: 'wsb-empty-btn',
-              onClick: function () {
-                var first = workspaces[0]
-                if (first !== undefined) startSession(first.id)
-              },
-              children: t('empty.button'),
-            }),
-          ] })
-        }
+        // 空态：「新建会话」只在有工作区时渲染 —— 没有工作区时点了也无处可去，
+        // 静默无操作比不渲染更糟（C8）。
+        var emptyState = jsxs('div', { className: 'wsb-empty', children: [
+          jsx('div', { key: 't', className: 'wsb-empty-title', children: t('empty.title') }),
+          jsx('div', { key: 'h', className: 'wsb-empty-hint', children: t('empty.hint') }),
+          workspaces.length === 0 ? null : jsx('button', {
+            key: 'b',
+            className: 'wsb-empty-btn',
+            onClick: function () {
+              var first = workspaces[0]
+              if (first !== undefined) startSession(first.id)
+            },
+            children: t('empty.button'),
+          }),
+        ] })
 
         var searchBar = null
-        if (searchToggle || searchOpen) {
+        if (searchToggle) {
           searchBar = jsxs('div', { className: 'wsb-search', children: [
             jsx(IconSearchOutlineRegular, { key: 'i', size: 12 }),
             jsx('input', {
@@ -667,49 +798,81 @@
               onChange: function (event) { setQuery(event.target.value) },
               onKeyDown: function (event) {
                 if (event.key !== 'Escape') return
-                setQuery('')
-                setSearchOpen(false)
+                // Esc 与 ×、区段头放大镜共用同一个关闭出口（C2）。
+                event.stopPropagation()
+                closeSearch()
               },
             }),
             jsx('button', {
               key: 'close',
               className: 'wsb-icon-btn',
               'aria-label': t('action.search'),
-              onClick: function () { setQuery(''); setSearchOpen(false) },
+              onClick: closeSearch,
               children: jsx(IconSearchOutlineRegular, { size: 11 }),
             }),
           ] })
         }
 
-        var listContent = body
-        if ((searchToggle || searchOpen) && results !== null) {
-          listContent = results.items.length === 0
-            ? jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('search.empty') }) })
-            : results.items.map(function (item) {
-                var meta = list.byId[item.sessionId]
-                var title = meta !== undefined && meta.title ? meta.title : item.sessionId
-                // 搜索结果不在时间范围过滤里，不能从 projected.rows 反查工作区
-                // （那批已按 timeRange 裁过）。直接用 workspaces 的 sessionIds 映射。
-                var owner = model.resolveWorkspace(workspaces, item.sessionId)
-                return jsx(SessionRow, {
-                  key: item.sessionId,
-                  row: {
-                    id: item.sessionId,
-                    title: title,
-                    updatedAt: meta !== undefined ? meta.updatedAt : now,
-                    state: SESSION_STATE.IDLE,
-                    workspaceId: owner.id,
-                    workspaceTitle: owner.title,
-                    time: meta !== undefined ? meta.time : '',
-                  },
-                  twoLine: true,
-                  showWorkspace: true,
-                  current: false,
-                  open: open,
-                  getTriggerProps: getTriggerProps,
-                  t: t,
-                })
+        // 搜索结果体：C3 三处修复（时间/标题回退/真实状态）、C6 失败态可见。
+        var searchResults = null
+        if (searchActive) {
+          if (results.failed === true) {
+            searchResults = jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('search.failed') }) })
+          } else if (results.items.length === 0) {
+            searchResults = jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('search.empty') }) })
+          } else {
+            searchResults = results.items.map(function (item) {
+              var meta = list.byId[item.sessionId]
+              // SessionSummary 没有相对时间字段：必须由 updatedAt 现算。
+              // 标题回退顺序按出厂口径：displayTitle → title → sessionId。
+              var title = item.sessionId
+              if (meta !== undefined) {
+                if (meta.displayTitle !== undefined && meta.displayTitle !== '') title = meta.displayTitle
+                else if (meta.title !== undefined && meta.title !== '') title = meta.title
+              }
+              // 搜索结果不在时间范围过滤里，不能从 projected.rows 反查工作区
+              // （那批已按 timeRange 裁过）。直接用 workspaces 的 sessionIds 映射。
+              var owner = model.resolveWorkspace(workspaces, item.sessionId)
+              // 状态也不能写死 IDLE：走与列表行同一个 sessionState，
+              // 兜底用 SessionSummary.running（状态表里没有 running 字段时生效）。
+              var rowState = model.sessionState(
+                statusFacts[item.sessionId],
+                meta !== undefined ? meta.running : undefined,
+              )
+              return jsx(SessionRow, {
+                key: item.sessionId,
+                row: {
+                  id: item.sessionId,
+                  title: title,
+                  updatedAt: meta !== undefined ? meta.updatedAt : now,
+                  state: rowState,
+                  workspaceId: owner.id,
+                  workspaceTitle: owner.title,
+                  time: meta !== undefined ? model.relativeTimeText(meta.updatedAt, now, t) : '',
+                },
+                twoLine: true,
+                showWorkspace: true,
+                current: false,
+                open: open,
+                getTriggerProps: getTriggerProps,
+                t: t,
               })
+            })
+          }
+        }
+
+        // C4：出厂口径 ready = 会话列表 ready && 工作区 ready。
+        // 首帧未就绪时显示 loading 占位，不能把「还没读到」误判成「没有会话」。
+        var listReady = list.phase === 'ready' && workspaceSnapshot.phase === 'ready'
+        var listContent
+        if (!listReady) {
+          listContent = jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('loading') }) })
+        } else if (searchActive) {
+          listContent = searchResults
+        } else if (body.length === 0) {
+          listContent = emptyState
+        } else {
+          listContent = body
         }
 
         return jsxs('div', { className: 'wsb-root', children: [
@@ -719,7 +882,7 @@
               key: 'count',
               className: 'wsb-head-count',
               title: t('scope.count', { n: visibleCount }),
-              onClick: function () { setScopeId(null); setView('timeline') },
+              onClick: function () { selectScope(null, 'timeline') },
               children: String(visibleCount),
             }),
             jsx('button', {
@@ -756,7 +919,11 @@
               key: 'search',
               className: 'wsb-icon-btn',
               'aria-label': t('action.search'),
-              onClick: function () { setSearchToggle(function (v) { return !v }) },
+              onClick: function () {
+                // 再点一次 = 关闭，走与 Esc / × 相同的 closeSearch（C2）。
+                if (searchToggle) closeSearch()
+                else setSearchToggle(true)
+              },
               children: jsx(IconSearchOutlineRegular, { size: 14 }),
             }),
           ] }),
