@@ -64,6 +64,33 @@
       var railSearchPending = false
 
       /**
+       * 搜索结果远端状态机的清空态。每次返回新对象 —— 它只会作为 setState 的值，
+       * 不为「复用同一份」而共享可变对象。
+       * @returns {{ status: string, items: any[], hasMore: boolean }} 清空态
+       */
+      function idleRemote() {
+        return { status: 'idle', items: [], hasMore: false }
+      }
+
+      /**
+       * 把一次搜索失败归类成两种远端状态。
+       *
+       * DSH 默认部署把会话全文索引配成 openAt: never（base 的 session-query-sqlite），
+       * 这时 search 返回 SESSION_QUERY_SEARCH_DISABLED —— 它不是故障，而是「这份部署
+       * 没开内容搜索」，本地标题匹配仍可用。UI 上必须和真正的失败（网络/服务端错误）
+       * 区分开，否则用户每次搜不到都会看到「搜索失败，请重试」。
+       * @param {object} error - RPC 错误对象
+       * @returns {string} 'disabled' 或 'failed'
+       */
+      function remoteFailureStatus(error) {
+        var code = error !== null && typeof error === 'object' && typeof error.code === 'string' ? error.code : ''
+        var message = error !== null && typeof error === 'object' && typeof error.message === 'string' ? error.message : ''
+        if (code.toUpperCase().indexOf('DISABLED') !== -1) return 'disabled'
+        if (message.toLowerCase().indexOf('disabled') !== -1) return 'disabled'
+        return 'failed'
+      }
+
+      /**
        * 折叠态（rail）只渲染一个搜索按钮：56px 宽塞不下列表。
        *
        * C1：原实现调出厂的请求搜索注入 props，但那是 WorkspaceBrowserInjected
@@ -358,9 +385,13 @@
         var queryState = useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
-        var resultsState = useState(null)
-        var results = resultsState[0]
-        var setResults = resultsState[1]
+        // v1.3.1：搜索结果拆成两路 —— 本地匹配（标题/工作区名）由 model.searchLocal
+        // 随 query 立即算出；服务端只负责内容搜索那一路，它的状态收进这一个状态机。
+        // status：idle（没在搜）/ loading（防抖等待或请求在途）/ ready（远端已回，
+        // 即便 0 条）/ failed（禁用、报错、超时）。
+        var remoteState = useState(idleRemote)
+        var remote = remoteState[0]
+        var setRemote = remoteState[1]
         var searchInputRef = useRef(null)
         var searchAbortRef = useRef(null)
         // C1：折叠态点搜索的「展开后开搜索」意图在模块级变量里，内层挂载时消费。
@@ -419,7 +450,7 @@
           }
           setSearchToggle(false)
           setQuery('')
-          setResults(null)
+          setRemote(function (prev) { return prev.status === 'idle' && prev.items.length === 0 ? prev : idleRemote() })
         }, [])
 
         // useContextMenu 是 hook：必须在组件顶层调用一次，把 getTriggerProps 传下去。
@@ -479,6 +510,22 @@
           })
         }, [workspaceSnapshot])
 
+        // 出厂给一个查询的合并行上限（Host 层的 SESSION_SEARCH_RESULT_LIMIT）。
+        // 本插件没 inject 出厂的 WorkspaceBrowserInjected，拿不到就按 50 兜底。
+        var searchResultLimit = props.searchResultLimit ?? 50
+
+        // 本地匹配：标题 / 所属工作区名，大小写不敏感。纯客户端、无网络，
+        // 所以输入即出结果 —— 服务端内容搜索被禁用时这是唯一一路结果。
+        var localMatches = useMemo(function () {
+          return model.searchLocal({
+            sessions: sessions,
+            workspaces: workspaces,
+            archivedIds: workspaceSnapshot.archivedSessionIds,
+            query: query,
+            limit: searchResultLimit,
+          })
+        }, [sessions, workspaces, workspaceSnapshot.archivedSessionIds, query, searchResultLimit])
+
         var statusFacts = useMemo(function () {
           var out = {}
           statuses.forEach(function (status, id) {
@@ -529,9 +576,41 @@
           return undefined
         }, [list, panelInfo])
 
-        // C11：搜索有结果时列表体由搜索结果替换，分组/时间线算完就丢。
+        // C11：搜索激活时列表体由搜索结果替换，分组/时间线算完就丢。
         // 用 searchActive 在 memo 内部短路，避免每次输入都白跑一轮投影派生。
-        var searchActive = searchToggle && results !== null
+        // v1.3.1：判据改成「搜索栏开着 + query 非空」—— 本地匹配不依赖服务端，
+        // 不能等远端结果落地才算激活（原来 results !== null，服务端一禁用就白屏）。
+        var searchActive = searchToggle && query.trim() !== ''
+
+        // 合并：本地命中优先保留，远端按 sessionId 去重补进来，再统一按
+        // SessionSummary.updatedAt 倒序（本地和远端都不带一致的时间排序保证）。
+        var merged = useMemo(function () {
+          if (!searchActive) return []
+          var seen = new Set()
+          var items = []
+          var i
+          for (i = 0; i < localMatches.length; i += 1) {
+            var local = localMatches[i]
+            seen.add(local.sessionId)
+            items.push({ sessionId: local.sessionId, matchedBy: local.matchedBy })
+          }
+          for (i = 0; i < remote.items.length; i += 1) {
+            var item = remote.items[i]
+            if (seen.has(item.sessionId)) continue
+            seen.add(item.sessionId)
+            items.push({ sessionId: item.sessionId, matchedBy: 'content' })
+          }
+          items.sort(function (a, b) {
+            var ma = list.byId[a.sessionId]
+            var mb = list.byId[b.sessionId]
+            var ta = ma !== undefined ? ma.updatedAt : 0
+            var tb = mb !== undefined ? mb.updatedAt : 0
+            if (tb !== ta) return tb - ta
+            if (a.sessionId === b.sessionId) return 0
+            return a.sessionId < b.sessionId ? -1 : 1
+          })
+          return items.slice(0, searchResultLimit)
+        }, [searchActive, localMatches, remote.items, list, searchResultLimit])
 
         var groups = useMemo(function () {
           if (searchActive) return []
@@ -567,28 +646,35 @@
         // 搜索：250ms 防抖，后一次查询取代前一次。
         // C5：清空 query 与依赖变化/卸载时都必须 abort 在途请求，
         // 否则慢请求的旧结果会盖掉新输入（或已关闭的搜索）。
+        // v1.3.1：防抖只作用于远端请求 —— 本地匹配在 useMemo 里随 query 立即出结果；
+        // 远端进入 loading 也在这里立刻置位（不等防抖），避免空结果闪一下「没有匹配」。
         useEffect(function () {
           if (!searchToggle) return undefined
-          var timer = setTimeout(function () {
-            var trimmed = query.trim()
-            if (trimmed === '') {
-              if (searchAbortRef.current !== null) {
-                searchAbortRef.current.abort()
-                searchAbortRef.current = null
-              }
-              setResults(null)
-              return
+          var trimmed = query.trim()
+          if (trimmed === '') {
+            if (searchAbortRef.current !== null) {
+              searchAbortRef.current.abort()
+              searchAbortRef.current = null
             }
+            // 已经是清空态就别再 setState：打开搜索栏时多一次重渲染会把输入框挪掉。
+            setRemote(function (prev) { return prev.status === 'idle' && prev.items.length === 0 ? prev : idleRemote() })
+            return undefined
+          }
+          setRemote(function (prev) {
+            if (prev.status === 'loading' && prev.items.length === 0) return prev
+            return { status: 'loading', items: [], hasMore: false }
+          })
+          var timer = setTimeout(function () {
             if (searchAbortRef.current !== null) searchAbortRef.current.abort()
             var abort = new AbortController()
             searchAbortRef.current = abort
             props.sessions.search(trimmed, abort.signal).then(function (result) {
               if (abort.signal.aborted) return
-              if (!result.ok) { setResults({ items: [], hasMore: false, failed: true }); return }
-              setResults({ items: result.value.items, hasMore: result.value.hasMore, failed: false })
+              if (!result.ok) { setRemote({ status: remoteFailureStatus(result.error), items: [], hasMore: false }); return }
+              setRemote({ status: 'ready', items: result.value.items, hasMore: result.value.hasMore })
             }).catch(function () {
               if (abort.signal.aborted) return
-              setResults({ items: [], hasMore: false, failed: true })
+              setRemote({ status: 'failed', items: [], hasMore: false })
             })
           }, 250)
           return function () {
@@ -813,15 +899,13 @@
           ] })
         }
 
-        // 搜索结果体：C3 三处修复（时间/标题回退/真实状态）、C6 失败态可见。
+        // 搜索结果体：C3 三处修复（时间/标题回退/真实状态）保留；
+        // v1.3.1：本地结果优先渲染 —— 只要有本地命中就出结果，与远端成败无关。
+        // 空结果才看远端状态机：loading 出载入中，failed 才报错，ready 才是「没有匹配」。
         var searchResults = null
         if (searchActive) {
-          if (results.failed === true) {
-            searchResults = jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('search.failed') }) })
-          } else if (results.items.length === 0) {
-            searchResults = jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('search.empty') }) })
-          } else {
-            searchResults = results.items.map(function (item) {
+          if (merged.length > 0) {
+            searchResults = merged.map(function (item) {
               var meta = list.byId[item.sessionId]
               // SessionSummary 没有相对时间字段：必须由 updatedAt 现算。
               // 标题回退顺序按出厂口径：displayTitle → title → sessionId。
@@ -858,6 +942,16 @@
                 t: t,
               })
             })
+          } else if (remote.status === 'failed') {
+            // 只有「本地也空 + 远端真失败」才报错：服务端禁用索引时本地照样出结果。
+            searchResults = jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('search.failed') }) })
+          } else if (remote.status === 'disabled' || remote.status === 'ready') {
+            // 部署没开内容搜索（openAt: never）时，本地标题已查过 —— 就是没匹配，
+            // 不能显示「搜索失败」误导人。
+            searchResults = jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('search.empty') }) })
+          } else {
+            // loading / idle（防抖窗口期）：按载入中渲染，不能闪「没有匹配」。
+            searchResults = jsx('div', { className: 'wsb-empty', children: jsx('div', { className: 'wsb-empty-title', children: t('loading') }) })
           }
         }
 

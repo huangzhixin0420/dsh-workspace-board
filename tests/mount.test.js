@@ -782,3 +782,156 @@ test('展开态：搜索失败时显示失败文案（C6 回归）', async funct
   assert.ok(text.indexOf(makeT()('search.failed')) !== -1, '搜索失败必须显示失败文案')
   assert.equal(text.indexOf(makeT()('search.empty')), -1, '失败态不能误报成「没有匹配」')
 })
+
+// ---------------------------------------------------------------------------
+// 第二层：本地搜索 ∪ 远端（v1.3.1 退化修复）
+// ---------------------------------------------------------------------------
+
+/**
+ * 造一份能被本地搜索命中的会话 store：
+ * d1 标题含 Development（本地命中），r1 只在服务端内容搜索里命中。
+ * @param {number} now - 当前时刻
+ * @returns {object} 假 SessionListState
+ */
+function makeSearchStore(now) {
+  return {
+    phase: 'ready',
+    byId: {
+      d1: {
+        id: 'd1', title: 'Development 讨论', displayTitle: 'Development 讨论',
+        updatedAt: now - 60 * 60000, blank: false, origin: 'user', retainedBy: {},
+      },
+      r1: {
+        id: 'r1', title: '远端内容命中', displayTitle: '远端内容命中',
+        updatedAt: now - 60000, blank: false, origin: 'user', retainedBy: {},
+      },
+      o1: {
+        id: 'o1', title: '别的会话', displayTitle: '别的会话',
+        updatedAt: now - 120000, blank: false, origin: 'user', retainedBy: {},
+      },
+    },
+  }
+}
+
+/** 三个会话都归属同一个工作区（搜索结果按 sessionIds 解析归属）。 */
+function makeSearchWorkspaces() {
+  return {
+    phase: 'ready',
+    items: [{ workspaceId: 'w1', title: '工作区一', path: '/tmp/w1', sessionIds: ['d1', 'r1', 'o1'] }],
+    archivedSessionIds: [],
+  }
+}
+
+/**
+ * 造一份只替换会话来源与搜索后端的宽屏 props。
+ * @param {number} now - 当前时刻
+ * @param {Function} search - props.sessions.search 的实现
+ * @returns {object} 宽屏 props
+ */
+function makeSearchProps(now, search) {
+  return makeWideProps({
+    useSessions: function (selector) { return selector(makeSearchStore(now)) },
+    useWorkspaces: function (selector) { return selector(makeSearchWorkspaces()) },
+    sessions: { search: search },
+  })
+}
+
+test('展开态：服务端搜索禁用时仍渲染本地命中的会话行，且不出现失败文案（v1.3.1 退化）', async function (t) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const now = Date.now()
+  // 部署默认 openAt: never：服务端返回 SESSION_QUERY_SEARCH_DISABLED
+  const wideProps = makeSearchProps(now, function () {
+    return Promise.resolve({ ok: false, error: { code: 'SESSION_QUERY_SEARCH_DISABLED' } })
+  })
+  let tree = runtime.render(runtime.jsx(sidebar.component, wideProps))
+  t.after(function () { runtime.dispose() })
+
+  const searchButton = headSearchButton(runtime, tree)
+  tree = runtime.act(function () { searchButton.props.onClick({}) })
+  tree = await searchFor(runtime, tree, 'Development')
+
+  const text = runtime.textContent(tree)
+  assert.equal(runtime.byClass(tree, 'wsb-row').length, 1, '本地标题命中必须渲染出会话行')
+  assert.ok(text.indexOf('Development 讨论') !== -1, '行标题应来自本地匹配的会话')
+  assert.equal(text.indexOf(makeT()('search.failed')), -1, '服务端禁用索引时不许渲染「搜索失败」')
+  assert.equal(text.indexOf(makeT()('search.empty')), -1, '有本地结果时不许显示「没有匹配」')
+})
+
+test('展开态：服务端禁用索引 + 本地也没命中时，显示「没有匹配」而不是「搜索失败」（v1.3.1）', async function (t) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const now = Date.now()
+  // 部署默认 openAt: never：这不是故障，是「没开内容搜索」，本地已按标题查过。
+  // 防的回归：把 SESSION_QUERY_SEARCH_DISABLED 当成真失败，每次搜不到都喊「搜索失败」。
+  const wideProps = makeSearchProps(now, function () {
+    return Promise.resolve({ ok: false, error: { code: 'SESSION_QUERY_SEARCH_DISABLED' } })
+  })
+  let tree = runtime.render(runtime.jsx(sidebar.component, wideProps))
+  t.after(function () { runtime.dispose() })
+
+  const searchButton = headSearchButton(runtime, tree)
+  tree = runtime.act(function () { searchButton.props.onClick({}) })
+  tree = await searchFor(runtime, tree, 'zzz-not-exist')
+
+  const text = runtime.textContent(tree)
+  assert.equal(runtime.byClass(tree, 'wsb-row').length, 0, '无命中时不应渲染工作区/session 行')
+  assert.ok(text.indexOf(makeT()('search.empty')) !== -1, '禁用索引且本地无命中 → 显示「没有匹配的会话」')
+  assert.equal(text.indexOf(makeT()('search.failed')), -1, '禁用索引不许渲染「搜索失败」')
+})
+
+test('展开态：远端成功时与本地结果按 sessionId 去重，并按 updatedAt 倒序（v1.3.1）', async function (t) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const now = Date.now()
+  let calls = 0
+  const wideProps = makeSearchProps(now, function () {
+    calls += 1
+    // d1 同时被本地与远端命中：只能出现一次。
+    return Promise.resolve({ ok: true, value: { items: [{ sessionId: 'd1' }, { sessionId: 'r1' }], hasMore: false } })
+  })
+  let tree = runtime.render(runtime.jsx(sidebar.component, wideProps))
+  t.after(function () { runtime.dispose() })
+
+  const searchButton = headSearchButton(runtime, tree)
+  tree = runtime.act(function () { searchButton.props.onClick({}) })
+  tree = await searchFor(runtime, tree, 'Development')
+
+  const rows = runtime.byClass(tree, 'wsb-row')
+  assert.equal(rows.length, 2, '本地 d1 + 远端 d1/r1 去重后应为 2 行')
+  assert.equal(calls, 1, '250ms 防抖只应发一次远端请求')
+  const text = runtime.textContent(tree)
+  assert.equal(text.split('Development 讨论').length - 1, 1, 'd1 只能出现一次（按 sessionId 去重）')
+  assert.ok(text.indexOf('远端内容命中') !== -1, '远端独有命中必须出现')
+  // updatedAt 倒序：r1（1 分钟前）排在 d1（60 分钟前）之前
+  assert.ok(text.indexOf('远端内容命中') < text.indexOf('Development 讨论'), '合并结果必须按 updatedAt 倒序')
+})
+
+test('展开态：远端请求在途且本地无命中时显示载入中，不误报空/失败（v1.3.1）', async function (t) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const now = Date.now()
+  // 永不落定的请求：远端状态停在 loading
+  const wideProps = makeSearchProps(now, function () {
+    return new Promise(function () {})
+  })
+  let tree = runtime.render(runtime.jsx(sidebar.component, wideProps))
+  t.after(function () { runtime.dispose() })
+
+  const searchButton = headSearchButton(runtime, tree)
+  tree = runtime.act(function () { searchButton.props.onClick({}) })
+  tree = await searchFor(runtime, tree, 'zzz-没有任何命中')
+
+  const text = runtime.textContent(tree)
+  assert.ok(text.indexOf(makeT()('loading')) !== -1, '远端在途且本地无命中时必须显示载入中')
+  assert.equal(text.indexOf(makeT()('search.empty')), -1, '在途时不能误报「没有匹配」')
+  assert.equal(text.indexOf(makeT()('search.failed')), -1, '在途时不能误报失败')
+})

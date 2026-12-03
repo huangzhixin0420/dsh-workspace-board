@@ -4,6 +4,7 @@
  *
  * 接口契约（v1.3.0 修复后）：
  *   sessionState(status, runningFallback)
+ *   searchLocal({ sessions, workspaces, archivedIds, query, limit })（v1.3.1）
  *   relativeTimeText(at, now, t) / projectRows({ …, t }) / deriveTimeline(rows, t)
  *   TIMELINE_BUCKETS 的值是字典键（bucket.today 等）
  *   时间边界一律走本地日历口径（calendarDay），不做 ±86400000 的毫秒推算
@@ -16,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   SESSION_STATE, TIMELINE_BUCKETS, sessionState, calendarDay, inTimeRange, timelineBucket,
   relativeTimeText, projectRows, deriveSkeleton, deriveTimeline, countByRange,
-  countByWorkspace, resolveWorkspace, UNGROUPED_ID,
+  countByWorkspace, resolveWorkspace, searchLocal, UNGROUPED_ID,
 } from '../lib/model.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -537,4 +538,114 @@ test('投影：状态表未 baseline 时列表行用会话摘要的 running 兜�
   const basedById = {}
   for (const row of based) basedById[row.id] = row
   assert.equal(basedById.r1.state, SESSION_STATE.IDLE)
+})
+
+// ---------------------------------------------------------------------------
+// 本地搜索（M-S1，v1.3.1：服务端内容搜索被禁用时的唯一一路结果）
+// ---------------------------------------------------------------------------
+
+/** 造一条带指定标题的会话事实。 */
+function titled(id, title, updatedAt, extra) {
+  return s(id, updatedAt, Object.assign({ title: title }, extra))
+}
+
+/** 跑一次 searchLocal 的便捷入口（默认无归档、limit 50）。 */
+function search(overrides) {
+  const input = { sessions: [], workspaces: [], archivedIds: [], query: '', limit: 50 }
+  for (const key of Object.keys(overrides)) input[key] = overrides[key]
+  return searchLocal(input)
+}
+
+test('searchLocal：标题命中，返回 sessionId 与 matchedBy=title', function () {
+  const sessions = [titled('a', 'Development log', NOW - 1000), titled('b', '无关会话', NOW - 2000)]
+  assert.deepEqual(
+    search({ sessions: sessions, workspaces: [w('ws1', ['a', 'b'])], query: 'Development' }),
+    [{ sessionId: 'a', matchedBy: 'title' }],
+  )
+})
+
+test('searchLocal：大小写不敏感；中文查询不受影响', function () {
+  const sessions = [titled('a', 'Development Log', NOW - 1000), titled('c', '开发笔记', NOW - 2000)]
+  // 小写查询命中大写标题
+  assert.deepEqual(search({ sessions: sessions, query: 'development' }), [{ sessionId: 'a', matchedBy: 'title' }])
+  // 大写查询命中大写标题
+  assert.deepEqual(search({ sessions: sessions, query: 'DEVELOPMENT' }), [{ sessionId: 'a', matchedBy: 'title' }])
+  // toLowerCase 对中文无副作用
+  assert.deepEqual(search({ sessions: sessions, query: '开发' }), [{ sessionId: 'c', matchedBy: 'title' }])
+})
+
+test('searchLocal：按所属工作区名命中，matchedBy=workspace 且不越界', function () {
+  const sessions = [
+    titled('x', '无关标题', NOW - 1000),
+    titled('y', '也不相关', NOW - 2000),
+  ]
+  const workspaces = [{ id: 'ws1', title: 'Development', path: '/tmp/ws1', sessionIds: ['x'] }]
+  // y 不属于任何工作区，不能被工作区名带出来
+  assert.deepEqual(
+    search({ sessions: sessions, workspaces: workspaces, query: 'development' }),
+    [{ sessionId: 'x', matchedBy: 'workspace' }],
+  )
+  // 标题与工作区名同时命中时记为 title（标题优先）
+  const both = [titled('z', 'Development 标题', NOW - 1000)]
+  assert.deepEqual(
+    search({ sessions: both, workspaces: [{ id: 'ws1', title: 'Development', path: '/tmp/ws1', sessionIds: ['z'] }], query: 'Development' }),
+    [{ sessionId: 'z', matchedBy: 'title' }],
+  )
+})
+
+test('searchLocal：已归档会话被排除', function () {
+  const sessions = [titled('a', 'Development 一', NOW - 1000), titled('b', 'Development 二', NOW - 2000)]
+  assert.deepEqual(
+    search({ sessions: sessions, archivedIds: ['a'], query: 'Development' }),
+    [{ sessionId: 'b', matchedBy: 'title' }],
+  )
+  // 全部归档时返回空，不抛错
+  assert.deepEqual(search({ sessions: sessions, archivedIds: ['a', 'b'], query: 'Development' }), [])
+})
+
+test('searchLocal：subagent 会话被排除', function () {
+  const sessions = [
+    titled('a', 'Development 子代理', NOW - 1000, { origin: 'subagent' }),
+    titled('b', 'Development 用户', NOW - 2000, { origin: 'user' }),
+  ]
+  assert.deepEqual(
+    search({ sessions: sessions, query: 'Development' }),
+    [{ sessionId: 'b', matchedBy: 'title' }],
+  )
+})
+
+test('searchLocal：按 updatedAt 倒序，同刻按 sessionId 升序', function () {
+  const sessions = [
+    titled('old', 'Development old', NOW - 3 * DAY),
+    titled('new', 'Development new', NOW - 1000),
+    titled('mid-b', 'Development mid b', NOW - HOUR),
+    titled('mid-a', 'Development mid a', NOW - HOUR),
+  ]
+  assert.deepEqual(
+    search({ sessions: sessions, query: 'Development' }).map(function (hit) { return hit.sessionId }),
+    ['new', 'mid-a', 'mid-b', 'old'],
+  )
+})
+
+test('searchLocal：limit 截断（取最近的 N 条），缺省 50', function () {
+  const sessions = []
+  for (let i = 0; i < 60; i += 1) sessions.push(titled('s' + i, 'Development ' + i, NOW - i * 1000))
+  const two = search({ sessions: sessions, query: 'Development', limit: 2 })
+  assert.equal(two.length, 2)
+  assert.deepEqual(two.map(function (hit) { return hit.sessionId }), ['s0', 's1'])
+  // 不传 limit → 缺省 50
+  assert.equal(search({ sessions: sessions, query: 'Development', limit: undefined }).length, 50)
+})
+
+test('searchLocal：空 query / 纯空白返回空数组，且查询串先 trim', function () {
+  const sessions = [titled('a', 'Development', NOW - 1000)]
+  assert.deepEqual(search({ sessions: sessions, query: '' }), [])
+  assert.deepEqual(search({ sessions: sessions, query: '   ' }), [])
+  assert.deepEqual(search({ sessions: sessions, query: ' \t\n ' }), [])
+  assert.deepEqual(search({ sessions: sessions, query: '  Development  ' }), [{ sessionId: 'a', matchedBy: 'title' }])
+})
+
+test('searchLocal：没有命中时返回空数组', function () {
+  const sessions = [titled('a', 'Development', NOW - 1000)]
+  assert.deepEqual(search({ sessions: sessions, workspaces: [w('ws1', ['a'])], query: 'nonexistent' }), [])
 })
