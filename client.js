@@ -43,6 +43,8 @@
       var IconPlusOutlineRegular = primitives.IconPlusOutlineRegular
       var IconChevronDownOutlineRegular = primitives.IconChevronDownOutlineRegular
       var IconSettingsOutlineRegular = primitives.IconSettingsOutlineRegular
+      // 「添加工作区」图标：与出厂 ui-workspace 的添加入口同款。
+      var IconProjectAddOutlineRegular = primitives.IconProjectAddOutlineRegular
       // 「新建会话」图标：出厂 ui-workspace 的工作区行用它，语义与本插件一致。
       // 注意：侧栏顶部那个「⊕ 新会话」按钮用的是品牌 Logo，不是图标 —— 别从那儿克隆。
       var IconNewChatOutlineRegular = primitives.IconNewChatOutlineRegular
@@ -639,6 +641,19 @@ const zh = {
   'action.newSessionTitle': '新建会话',
   'action.openMenu': '工作区与时间范围',
   'action.settings': '设置',
+  'action.addWorkspace': '添加工作区',
+  'menu.addWorkspace': '添加工作区…',
+  'addWorkspace.title': '添加工作区',
+  'addWorkspace.loading': '正在加载…',
+  'addWorkspace.empty': '这个文件夹里没有子目录',
+  'addWorkspace.truncated': '目录过多，只显示了一部分',
+  'addWorkspace.newFolderPlaceholder': '新建文件夹',
+  'addWorkspace.create': '新建',
+  'addWorkspace.showHidden': '显示隐藏文件夹',
+  'addWorkspace.cancel': '取消',
+  'addWorkspace.open': '打开',
+  'addWorkspace.close': '关闭',
+  'addWorkspace.failed': '添加失败：{message}',
   'settings.keep': '每组保留',
   'settings.keepHint': '不活跃会话',
   'settings.defaultRange': '默认范围',
@@ -688,6 +703,19 @@ const en = {
   'action.newSessionTitle': 'New session',
   'action.openMenu': 'Workspaces and time range',
 'action.settings': 'Settings',
+  'action.addWorkspace': 'Add workspace',
+  'menu.addWorkspace': 'Add workspace…',
+  'addWorkspace.title': 'Add workspace',
+  'addWorkspace.loading': 'Loading…',
+  'addWorkspace.empty': 'No subfolders here',
+  'addWorkspace.truncated': 'Too many folders, showing a subset',
+  'addWorkspace.newFolderPlaceholder': 'New folder',
+  'addWorkspace.create': 'Create',
+  'addWorkspace.showHidden': 'Show hidden',
+  'addWorkspace.cancel': 'Cancel',
+  'addWorkspace.open': 'Open',
+  'addWorkspace.close': 'Close',
+  'addWorkspace.failed': 'Could not add: {message}',
 'settings.keep': 'Keep per group',
 'settings.keepHint': 'inactive sessions',
 'settings.defaultRange': 'Default range',
@@ -1405,6 +1433,282 @@ const CSS = `
   .wsb-switch-knob { transition: none; }
 }
 .wsb-icon-btn.is-on { color: var(--dsw-alias-label-primary); }
+
+/* ---- 添加工作区对话框 ----
+   用原生 <dialog> + showModal 放进 top layer：侧栏的 .scrollRegion 带
+   container-type: size（布局包含），普通 position: fixed 会被它当成包含块、
+   再被侧栏宽度裁掉，420px 的对话框必须走 top layer 才能真居中。
+   紧凑密度：行高 28px、字号 12.5px；颜色全部走现有 --dsw-* token。 */
+.wsb-add {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  z-index: 40;
+  width: 420px;
+  max-width: calc(100vw - 32px);
+  height: fit-content;
+  max-height: 70vh;
+  box-sizing: border-box;
+  padding: 8px;
+  border-radius: var(--dsw-radius-lg, 8px);
+  border: 1px solid var(--dsw-alias-border-l1);
+  /* 底色比设置面板更实：420px 的浮层横跨主区域，80% 不透明会让后面的
+     输入框和消息文字透上来（实测截图里目录行被后方内容糊掉）。
+     menu-surface-fill 亮色本身只有 70% alpha，与不透明的 bg-layer-2 按
+     20:80 混合后约 94% 不透明（实测 0.87 时仍能看到后方输入框文字）。 */
+  background: color-mix(in srgb, var(--dsw-menu-surface-fill) 20%, var(--dsw-alias-bg-layer-2));
+  backdrop-filter: blur(8px) saturate(1.2);
+  -webkit-backdrop-filter: blur(8px) saturate(1.2);
+  box-shadow: var(--dsw-elevation-panel);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+/* 只有 open（含 showModal）时才 flex；否则交给 UA 的 dialog:not([open]) 隐藏，
+   避免挂载到 showModal 之间闪一帧内联对话框。 */
+.wsb-add[open] {
+  display: flex;
+  flex-direction: column;
+}
+.wsb-add::backdrop { background: rgba(0, 0, 0, 0.62); }
+.wsb-add-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+}
+.wsb-add-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsb-add-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: 400 15px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.wsb-add-close:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.wsb-add-crumbs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  min-width: 0;
+  overflow: hidden;
+}
+.wsb-add-crumb {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: 500 11.5px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsb-add-crumb:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.wsb-add-crumb.is-current {
+  color: var(--dsw-alias-label-secondary);
+  cursor: default;
+  font-weight: 600;
+}
+.wsb-add-crumb-sep {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+}
+.wsb-add-new {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+}
+.wsb-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-default);
+  color: var(--dsw-alias-label-primary);
+  font: 400 12.5px/1 inherit;
+  font-family: inherit;
+  outline: none;
+}
+.wsb-add-input::placeholder { color: var(--dsw-alias-label-tertiary); }
+.wsb-add-create {
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font: 500 11.5px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.wsb-add-create:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 13%, transparent); }
+.wsb-add-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 44vh;
+  overflow-y: auto;
+  margin: 4px 0;
+  padding: 2px 0;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+/* 侧栏列表隐藏滚动条是既有风格；对话框里反过来要露出细滚动条 ——
+   420px 的目录列表能滚但没有任何提示，用户不知道下面还有内容。 */
+.wsb-add-list { scrollbar-width: thin; }
+.wsb-add-list::-webkit-scrollbar { width: 6px; height: 6px; }
+.wsb-add-list::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 22%, transparent);
+}
+.wsb-add-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 28px;
+  padding: 0 7px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: 400 12.5px/1 inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wsb-add-row:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.wsb-add-row-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+.wsb-add-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsb-add-note {
+  padding: 4px 7px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  line-height: 18px;
+}
+.wsb-add-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+}
+.wsb-add-error {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  line-height: 18px;
+}
+.wsb-add-error.is-on { color: var(--dsw-alias-label-primary); }
+.wsb-add-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: 400 11.5px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.wsb-add-toggle:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent); }
+.wsb-add-check {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 3px;
+}
+.wsb-add-toggle.is-on { color: var(--dsw-alias-label-secondary); }
+.wsb-add-toggle.is-on .wsb-add-check {
+  background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  border-color: transparent;
+}
+.wsb-add-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font: 500 11.5px/1 inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.wsb-add-btn:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 13%, transparent); }
+.wsb-add-btn.is-primary {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 20%, var(--dsw-menu-surface-fill));
+  color: var(--dsw-alias-label-on-color);
+}
+.wsb-add-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 `
 
 
@@ -1846,6 +2150,299 @@ function rememberSelection(settings, range, scopeId) {
       }
 
       /**
+       * 取错误对象的可显示文案。
+       * WorkspaceCreateError / DirectoryBrowseError 的 message 由 Host 给出，可直接展示；
+       * 非 Error 兜底 String()，避免错误行显示 undefined。
+       * @param {any} error - 抛出的错误
+       * @returns {string} 文案
+       */
+      function messageOf(error) {
+        if (error !== null && typeof error === 'object' && typeof error.message === 'string' && error.message !== '') {
+          return error.message
+        }
+        return String(error)
+      }
+
+      /**
+       * 「添加工作区」对话框：自绘目录浏览（不用 navigation.pickDirectory ——
+       * 它要 Host 的 native chooser 能力，web 端不保证可用）。
+       *
+       * 挂在 WorkspaceBoard 的返回树里（与设置面板同级），但用原生 <dialog> +
+       * showModal 放进 top layer：侧栏的 .scrollRegion 带 container-type: size
+       * （布局包含），普通 position: fixed 会被它当成包含块、再被侧栏宽度裁掉，
+       * 420px 的对话框只有走 top layer 才能真居中且不被裁剪。
+       *
+       * 状态：listing（当前目录）/ loading / error / showHidden / newName / busy。
+       * 竞态：listSeq 自增序号，慢返回的旧 listDirectory 结果直接丢弃（同搜索的 abort 思路）。
+       * @param {object} props - t / navigation / workspaces / onClose
+       * @returns {object} React 节点
+       */
+      function AddWorkspaceDialog(props) {
+        var t = props.t
+        var navigation = props.navigation
+        var workspaces = props.workspaces
+        var dialogRef = useRef(null)
+        var listingState = useState(null)
+        var listing = listingState[0]
+        var setListing = listingState[1]
+        var loadingState = useState(true)
+        var loading = loadingState[0]
+        var setLoading = loadingState[1]
+        var errorState = useState('')
+        var error = errorState[0]
+        var setError = errorState[1]
+        var hiddenState = useState(false)
+        var showHidden = hiddenState[0]
+        var setShowHidden = hiddenState[1]
+        var nameState = useState('')
+        var newName = nameState[0]
+        var setNewName = nameState[1]
+        var busyState = useState(false)
+        var busy = busyState[0]
+        var setBusy = busyState[1]
+        var listSeq = useRef(0)
+
+        /**
+         * 拉取一个目录。path 缺省 = Host 家目录（listDirectory() 无参语义）。
+         * @param {string} [path] - 目标目录
+         */
+        function load(path) {
+          listSeq.current += 1
+          var seq = listSeq.current
+          setLoading(true)
+          setError('')
+          var request = path === undefined ? navigation.listDirectory() : navigation.listDirectory(path)
+          request.then(function (result) {
+            if (seq !== listSeq.current) return
+            setListing(result)
+            setLoading(false)
+          }).catch(function (reason) {
+            if (seq !== listSeq.current) return
+            setLoading(false)
+            setError(t('addWorkspace.failed', { message: messageOf(reason) }))
+          })
+        }
+
+        // 每次打开都从 Host 家目录重新读，不复用上次的目录缓存。
+        useEffect(function () {
+          load()
+        }, [])
+
+        // 原生 dialog 进 top layer（绕开侧栏容器的包含块与裁剪）。
+        // 不支持 showModal 的环境（含离线挂载测试的假节点）保持普通渲染。
+        useEffect(function () {
+          var node = dialogRef.current
+          if (node === null || node === undefined || typeof node.showModal !== 'function') return undefined
+          try {
+            if (!node.open) node.showModal()
+          } catch (reason) {
+            // 已被移出文档等场景：不阻断对话框本身
+          }
+          return function () {
+            try {
+              if (typeof node.close === 'function' && node.open) node.close()
+            } catch (reason) {
+              // 已关闭
+            }
+          }
+        }, [])
+
+        /** 新建子目录：空名不提交；成功后重读当前目录并清空输入。 */
+        function createFolder() {
+          var name = newName.trim()
+          if (name === '' || listing === null || busy) return
+          var path = listing.path
+          setBusy(true)
+          setError('')
+          navigation.createDirectory(path, name).then(function () {
+            setBusy(false)
+            setNewName('')
+            load(path)
+          }).catch(function (reason) {
+            setBusy(false)
+            setError(t('addWorkspace.failed', { message: messageOf(reason) }))
+          })
+        }
+
+        /** 把当前目录注册成工作区；成功后关闭（侧栏列表由 root hook 自行刷新）。 */
+        function confirmOpen() {
+          if (listing === null || busy) return
+          var path = listing.path
+          setBusy(true)
+          setError('')
+          workspaces.create({ path: path }).then(function () {
+            setBusy(false)
+            props.onClose()
+          }).catch(function (reason) {
+            setBusy(false)
+            setError(t('addWorkspace.failed', { message: messageOf(reason) }))
+          })
+        }
+
+        /**
+         * 一级面包屑按钮。当前级不可点（disabled）。
+         * @param {object} crumb - DirectoryEntry
+         * @param {boolean} isCurrent - 是否当前目录
+         * @param {string} key - React key
+         * @returns {object} React 节点
+         */
+        function crumbNode(crumb, isCurrent, key) {
+          return jsx('button', {
+            key: key,
+            type: 'button',
+            className: 'wsb-add-crumb' + (isCurrent ? ' is-current' : ''),
+            disabled: isCurrent,
+            title: crumb.path,
+            onClick: function () { load(crumb.path) },
+            children: crumb.name,
+          })
+        }
+
+        /**
+         * 一行子目录按钮。
+         * @param {object} entry - DirectoryEntry
+         * @param {string} key - React key
+         * @returns {object} React 节点
+         */
+        function entryNode(entry, key) {
+          return jsxs('button', {
+            key: key,
+            type: 'button',
+            className: 'wsb-add-row',
+            title: entry.path,
+            onClick: function () { load(entry.path) },
+            children: [
+              jsx('span', { key: 'ico', className: 'wsb-add-row-ico', children: jsx(IconFolderOpenRegular, { size: 14 }) }),
+              jsx('span', { key: 'name', className: 'wsb-add-row-name', children: entry.name }),
+            ],
+          })
+        }
+
+        var crumbs = listing === null ? [] : listing.crumbs
+        var crumbNodes = []
+        for (var c = 0; c < crumbs.length; c += 1) {
+          // 根面包屑的 name 本身就是 '/'，再用 '/' 当分隔符会显示成 "/ / Users"；
+          // 分隔符换成 › 之后层级一眼分得开。
+          if (c > 0) crumbNodes.push(jsx('span', { key: 'sep' + c, className: 'wsb-add-crumb-sep', children: '›' }))
+          crumbNodes.push(crumbNode(crumbs[c], c === crumbs.length - 1, 'crumb' + c))
+        }
+
+        // hidden 是 Host 平台的 dot 文件约定，显示与否由客户端决定（默认不显示）。
+        var visible = listing === null ? [] : listing.entries.filter(function (entry) {
+          return showHidden || !entry.hidden
+        })
+        var listChildren = []
+        if (loading) {
+          listChildren.push(jsx('div', { key: 'loading', className: 'wsb-add-note', children: t('addWorkspace.loading') }))
+        }
+        // 换目录时保留上一级列表，避免点一下就整片闪白（旧结果由 listSeq 兜底丢弃）。
+        if (listing !== null) {
+          if (visible.length === 0 && !loading) {
+            listChildren.push(jsx('div', { key: 'empty', className: 'wsb-add-note', children: t('addWorkspace.empty') }))
+          }
+          for (var e = 0; e < visible.length; e += 1) {
+            listChildren.push(entryNode(visible[e], 'entry' + e))
+          }
+          if (listing.truncated) {
+            listChildren.push(jsx('div', { key: 'truncated', className: 'wsb-add-note', children: t('addWorkspace.truncated') }))
+          }
+        }
+
+        return jsx('dialog', {
+          ref: dialogRef,
+          className: 'wsb-add',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': t('addWorkspace.title'),
+          // 原生 dialog 的 Esc 走 cancel；preventDefault 后由组件状态统一关闭。
+          onCancel: function (event) {
+            if (event !== undefined && typeof event.preventDefault === 'function') event.preventDefault()
+            props.onClose()
+          },
+          onKeyDown: function (event) {
+            if (event.key !== 'Escape') return
+            if (typeof event.stopPropagation === 'function') event.stopPropagation()
+            props.onClose()
+          },
+          children: [
+            jsxs('div', { key: 'head', className: 'wsb-add-head', children: [
+              jsx('span', { key: 'title', className: 'wsb-add-title', children: t('addWorkspace.title') }),
+              jsx('button', {
+                key: 'close',
+                type: 'button',
+                className: 'wsb-add-close',
+                'aria-label': t('addWorkspace.close'),
+                title: t('addWorkspace.close'),
+                onClick: props.onClose,
+                children: '×',
+              }),
+            ] }),
+            jsx('div', { key: 'crumbs', className: 'wsb-add-crumbs', children: crumbNodes }),
+            jsxs('div', { key: 'new', className: 'wsb-add-new', children: [
+              jsx('input', {
+                key: 'input',
+                className: 'wsb-add-input',
+                type: 'text',
+                maxLength: 128,
+                placeholder: t('addWorkspace.newFolderPlaceholder'),
+                value: newName,
+                onChange: function (event) { setNewName(event.target.value) },
+                onKeyDown: function (event) {
+                  if (event.key !== 'Enter') return
+                  if (typeof event.stopPropagation === 'function') event.stopPropagation()
+                  createFolder()
+                },
+              }),
+              jsx('button', {
+                key: 'create',
+                type: 'button',
+                className: 'wsb-add-create',
+                disabled: busy || listing === null,
+                onClick: createFolder,
+                children: t('addWorkspace.create'),
+              }),
+            ] }),
+            jsx('div', { key: 'list', className: 'wsb-add-list', children: listChildren }),
+            jsxs('div', { key: 'foot', className: 'wsb-add-foot', children: [
+              jsx('span', {
+                key: 'error',
+                className: 'wsb-add-error' + (error === '' ? '' : ' is-on'),
+                title: error,
+                children: error,
+              }),
+              jsxs('button', {
+                key: 'hidden',
+                type: 'button',
+                className: 'wsb-add-toggle' + (showHidden ? ' is-on' : ''),
+                role: 'switch',
+                'aria-checked': showHidden,
+                onClick: function () { setShowHidden(function (v) { return !v }) },
+                children: [
+                  jsx('span', { key: 'box', className: 'wsb-add-check' }),
+                  jsx('span', { key: 'label', children: t('addWorkspace.showHidden') }),
+                ],
+              }),
+              jsx('button', {
+                key: 'cancel',
+                type: 'button',
+                className: 'wsb-add-btn',
+                onClick: props.onClose,
+                children: t('addWorkspace.cancel'),
+              }),
+              jsx('button', {
+                key: 'open',
+                type: 'button',
+                className: 'wsb-add-btn is-primary',
+                disabled: busy || listing === null,
+                onClick: confirmOpen,
+                children: t('addWorkspace.open'),
+              }),
+            ] }),
+          ],
+        })
+      }
+
+      /**
        * 主视图组件（slot 注册用）：只按 props.wide 分流，不持任何 hooks。
        *
        * C10：折叠态此前也照样执行全部 4 个 useMemo（投影/分组/时间线/计数），
@@ -1918,6 +2515,8 @@ function rememberSelection(settings, range, scopeId) {
         var setRemote = remoteState[1]
         var searchInputRef = useRef(null)
         var searchAbortRef = useRef(null)
+        var closeAdd = useCallback(function () { setAddOpen(false) }, [])
+        var openAdd = useCallback(function () { setAddOpen(true) }, [])
         // C1：折叠态点搜索的「展开后开搜索」意图在模块级变量里，内层挂载时消费。
         useEffect(function () {
           if (!railSearchPending) return
@@ -1929,6 +2528,10 @@ function rememberSelection(settings, range, scopeId) {
         var panelOpen = panelState[0]
         var setPanelOpen = panelState[1]
         var panelRef = useRef(null)
+        // 「添加工作区」对话框开关（自绘目录浏览，不用 Host 原生选择器）。
+        var addState = useState(false)
+        var addOpen = addState[0]
+        var setAddOpen = addState[1]
 
         /**
          * 更新设置并立刻持久化。
@@ -2246,6 +2849,12 @@ function rememberSelection(settings, range, scopeId) {
         useEffect(function () {
           if (panelOpen) setMenuOpen(false)
         }, [panelOpen])
+        // 添加工作区对话框打开时收起菜单与设置面板（浮层互斥）。
+        useEffect(function () {
+          if (!addOpen) return
+          setMenuOpen(false)
+          setPanelOpen(false)
+        }, [addOpen])
 
         var scopeName = scopeId === null
           ? t('scope.all')
@@ -2319,6 +2928,16 @@ function rememberSelection(settings, range, scopeId) {
                 ],
               }),
               wsItems,
+              // 「工作区」组列表末尾：添加工作区入口（出厂侧栏的等价入口）。
+              jsxs('div', {
+                key: 'add',
+                className: 'wsb-menu-item',
+                onClick: function () { setMenuOpen(false); openAdd() },
+                children: [
+                  jsx('span', { key: 'ico', className: 'wsb-menu-ico', children: jsx(IconProjectAddOutlineRegular, { size: 14 }) }),
+                  jsx('span', { key: 'name', className: 'wsb-menu-name', children: t('menu.addWorkspace') }),
+                ],
+              }),
             ],
           })
         }
@@ -2522,6 +3141,17 @@ function rememberSelection(settings, range, scopeId) {
               label: t('action.newSessionIn', { name: scopeName }),
               onClick: function () { startSession(scopeId) },
             }),
+            // 添加工作区：出厂侧栏的入口随 WorkspaceBrowser 一起消失了，这里补上。
+            jsx('button', {
+              key: 'add',
+              className: 'wsb-icon-btn',
+              'aria-label': t('action.addWorkspace'),
+              title: t('action.addWorkspace'),
+              'aria-haspopup': 'dialog',
+              'aria-expanded': addOpen,
+              onClick: openAdd,
+              children: jsx(IconProjectAddOutlineRegular, { size: 14 }),
+            }),
             jsx('button', {
               key: 'settings',
               className: 'wsb-icon-btn' + (panelOpen ? ' is-on' : ''),
@@ -2554,6 +3184,13 @@ function rememberSelection(settings, range, scopeId) {
             t: t,
             workspaces: workspaces,
             onChange: updateCfg,
+          }) : null,
+          addOpen ? jsx(AddWorkspaceDialog, {
+            key: 'add',
+            t: t,
+            navigation: navigation,
+            workspaces: props.workspaces,
+            onClose: closeAdd,
           }) : null,
         ] })
       }
@@ -2588,6 +3225,8 @@ function rememberSelection(settings, range, scopeId) {
 
         var navigation = ctx.get('uiWorkspace')
         var sessions = ctx.get('sessions')
+        // 添加工作区入口要调 workspaces.create（把已存在目录注册成工作区）。
+        var workspacesCtl = ctx.get('workspaces')
 
         ctx.effect(function () {
           return ctx.slots.inject('sidebar.workspaces', function () {
@@ -2601,6 +3240,7 @@ function rememberSelection(settings, range, scopeId) {
                 return {
                   navigation: navigation,
                   sessions: sessions,
+                  workspaces: workspacesCtl,
                 }
               },
             }, WorkspaceBoard)
@@ -2626,7 +3266,7 @@ function rememberSelection(settings, range, scopeId) {
       }
 
       exports.apply = apply
-      exports.inject = ['slots', 'locale', 'shortcuts', 'sessions', 'uiWorkspace']
+      exports.inject = ['slots', 'locale', 'shortcuts', 'sessions', 'uiWorkspace', 'workspaces']
       return module.exports
     },
   })

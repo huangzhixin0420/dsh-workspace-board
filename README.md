@@ -115,6 +115,28 @@ DSH 客户端没有公开的持久化 store API —— 出厂的 `defineStore({p
 会话行与菜单项的 hover 是「这是可点的东西」的常规提示，删了会降低可发现性；
 而工作区/新建入口这一组已经常显且形态统一，再叠悬停反应只会更碎。
 
+## 添加工作区入口（v1.4.0）
+
+接管 `WorkspaceBrowser` 后，出厂的「添加工作区」入口（区段头按钮 + 菜单项）跟着消失，
+这里补回两处：
+
+| 位置 | 形态 | 行为 |
+|---|---|---|
+| 区段头 | 图标按钮（设置齿轮左侧） | 打开添加工作区对话框 |
+| 「全部工作区 ▾」菜单 | 「工作区」组列表末尾的「添加工作区…」 | 先关菜单，再打开对话框 |
+
+对话框自绘目录浏览（**不用** `navigation.pickDirectory()` —— 它要 Host 的 native
+chooser 能力，web 端不保证可用）：`listDirectory()` 无参从 Host 家目录起步，
+面包屑/目录行逐级下钻，`createDirectory` 新建子目录，`hidden` 条目默认过滤。
+「打开」调 `workspaces.create({ path })`，成功后关闭（侧栏列表由 root hook 自行刷新）。
+
+- 宽 420px、最大高 70vh、行高 28px、字号 12.5px；颜色全部走现有 `--dsw-*` token。
+- 竞态：自增序号丢弃慢返回的旧 `listDirectory` 结果。
+- 对话框用原生 `<dialog>` + `showModal()` 进 top layer：侧栏的 `.scrollRegion`
+  带 `container-type: size`（布局包含），普通 `position: fixed` 会被它当成包含块、
+  再被侧栏宽度裁掉，420px 的浮层只有 top layer 能真居中。
+- 快捷键 ⌥⌘O 仍不可用（出厂 `workspace.add` 写的是浏览器内部 viewStore）。
+
 ## 搜索
 
 搜索框是**两路合并**，与 DSH 出厂侧栏搜索的口径一致（`rows/WorkspaceBrowser.tsx` 的

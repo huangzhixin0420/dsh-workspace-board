@@ -33,6 +33,7 @@ function makeT() {
     return text
       .replace(/\{n\}/g, String(params.n))
       .replace(/\{name\}/g, String(params.name))
+      .replace(/\{message\}/g, String(params.message))
   }
 }
 
@@ -386,6 +387,7 @@ const ICONS = {
   IconChevronDownOutlineRegular: 'ChevronIcon',
   IconNewChatOutlineRegular: 'NewChatIcon',
   IconSettingsOutlineRegular: 'SettingsIcon',
+  IconProjectAddOutlineRegular: 'ProjectAddIcon',
 }
 
 /**
@@ -428,6 +430,9 @@ function makeCtx() {
       if (name === 'uiWorkspace') return { openSession: function () {}, startSession: function () {} }
       if (name === 'sessions') {
         return { search: function () { return Promise.resolve({ ok: true, value: { items: [], hasMore: false } }) } }
+      }
+      if (name === 'workspaces') {
+        return { create: function () { return Promise.resolve({ workspaceId: 'w1', title: '工作区', path: '/tmp' }) } }
       }
       throw new Error('未预期的 ctx.get：' + name)
     },
@@ -943,4 +948,323 @@ test('展开态：远端请求在途且本地无命中时显示载入中，不�
   assert.ok(text.indexOf(makeT()('loading')) !== -1, '远端在途且本地无命中时必须显示载入中')
   assert.equal(text.indexOf(makeT()('search.empty')), -1, '在途时不能误报「没有匹配」')
   assert.equal(text.indexOf(makeT()('search.failed')), -1, '在途时不能误报失败')
+})
+
+// ---------------------------------------------------------------------------
+// 第二层：侧栏「添加工作区」入口（v1.4.0）
+//
+// 背景：插件用 priority = -1 整体替换了出厂 WorkspaceBrowser，出厂的「添加工作区」
+// 入口（区段头按钮 + 菜单项）随之消失。这里补回自绘入口：
+// 区段头图标按钮 + 「全部工作区 ▾」菜单项 → 自绘目录浏览对话框（listDirectory /
+// createDirectory）→ workspaces.create({ path }) 注册工作区。
+// ---------------------------------------------------------------------------
+
+/**
+ * 等异步（listDirectory / createDirectory / workspaces.create）的 Promise 落定后重渲染。
+ * @param {object} runtime - 极简运行时
+ * @returns {Promise<object>} 重渲染后的树
+ */
+async function settle(runtime) {
+  await new Promise(function (resolve) { setTimeout(resolve, 0) })
+  return runtime.act(function () {})
+}
+
+/**
+ * 在子树里按可见文本精确找按钮。
+ * @param {object} runtime - 极简运行时
+ * @param {object} tree - 渲染树
+ * @param {string} text - 按钮文本
+ * @returns {object|undefined} 按钮节点
+ */
+function buttonByText(runtime, tree, text) {
+  return runtime.findAll(tree, function (node) {
+    return node.tag === 'button' && runtime.textContent(node) === text
+  })[0]
+}
+
+/**
+ * 造一份「添加工作区」用的宽屏 props：
+ * navigation 带 listDirectory / createDirectory 桩（记录调用参数），
+ * workspaces.create 桩默认成功；可用 overrides 覆盖。
+ * @param {object} [overrides] - 覆盖项
+ * @returns {{ props: object, calls: object, listing: object }} 桩与 props
+ */
+function makeAddWorkspaceProps(overrides) {
+  const listing = {
+    path: '/home/leo',
+    home: '/home/leo',
+    crumbs: [
+      { name: '/', path: '/', hidden: false },
+      { name: 'leo', path: '/home/leo', hidden: false },
+    ],
+    entries: [
+      { name: 'Projects', path: '/home/leo/Projects', hidden: false },
+      { name: '.config', path: '/home/leo/.config', hidden: true },
+    ],
+    truncated: false,
+  }
+  const calls = { list: [], createDir: [], create: [] }
+  const patch = {
+    navigation: {
+      openSession: function () {},
+      startSession: function () {},
+      listDirectory: function (path) {
+        calls.list.push(path)
+        return Promise.resolve(listing)
+      },
+      createDirectory: function (path, name) {
+        calls.createDir.push([path, name])
+        return Promise.resolve(path + '/' + name)
+      },
+    },
+    workspaces: {
+      create: function (input) {
+        calls.create.push(input)
+        return Promise.resolve({ workspaceId: 'w2', title: 'Projects', path: input.path })
+      },
+    },
+  }
+  if (overrides !== undefined) {
+    for (const key of Object.keys(overrides)) patch[key] = overrides[key]
+  }
+  return { props: makeWideProps(patch), calls: calls, listing: listing }
+}
+
+/** 渲染宽屏并返回 { runtime, sidebar, tree, built }。 */
+function mountAddWorkspace(t, overrides) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const built = makeAddWorkspaceProps(overrides)
+  const tree = runtime.render(runtime.jsx(sidebar.component, built.props))
+  t.after(function () { runtime.dispose() })
+  return { runtime: runtime, sidebar: sidebar, tree: tree, built: built, listing: built.listing }
+}
+
+/** 点区段头的「添加工作区」按钮并等首轮 listDirectory 落定。 */
+async function openAddDialog(runtime, tree) {
+  const buttons = runtime.byLabel(tree, makeT()('action.addWorkspace'))
+  assert.equal(buttons.length, 1, '区段头应有且只有一个「添加工作区」按钮')
+  const opened = runtime.act(function () { buttons[0].props.onClick({}) })
+  return settle(runtime).then(function (settled) { return settled })
+}
+
+test('注入契约：apply 拿到 workspaces 控制器并注入 slot（v1.4.0）', function () {
+  const client = loadClient()
+  const ctx = makeCtx()
+  client.apply(ctx)
+  for (const fn of ctx.effects) fn()
+  assert.equal(client.inject.includes('workspaces'), true, 'inject 必须声明 workspaces 服务')
+  const entry = ctx.registered.filter(function (r) { return r.options.name === 'sidebar.workspaces' })[0]
+  const injected = entry.options.inject()
+  assert.equal(typeof injected.workspaces.create, 'function', 'slot 必须拿到 workspaces.create')
+})
+
+test('展开态：区段头有「添加工作区」按钮，点开后出现对话框并调一次 listDirectory', async function (t) {
+  const mounted = mountAddWorkspace(t)
+  const runtime = mounted.runtime
+  const t0 = makeT()
+  const buttons = runtime.byLabel(mounted.tree, t0('action.addWorkspace'))
+  assert.equal(buttons.length, 1, '区段头应有「添加工作区」按钮')
+  assert.equal(buttons[0].props['aria-label'], t0('action.addWorkspace'))
+  assert.equal(buttons[0].props.title, t0('action.addWorkspace'))
+
+  const tree = await openAddDialog(runtime, mounted.tree)
+  assert.equal(runtime.byClass(tree, 'wsb-add').length, 1, '点按钮应打开 .wsb-add 对话框')
+  const dialog = runtime.byClass(tree, 'wsb-add')[0]
+  assert.equal(dialog.tag, 'dialog')
+  assert.equal(dialog.props.role, 'dialog')
+  assert.equal(dialog.props['aria-modal'], 'true')
+  assert.equal(dialog.props['aria-label'], t0('addWorkspace.title'))
+  assert.equal(mounted.built.calls.list.length, 1, '打开对话框应调一次 listDirectory')
+  assert.equal(mounted.built.calls.list[0], undefined, '首次打开不带 path（Host 家目录）')
+  assert.ok(runtime.textContent(tree).indexOf('Projects') !== -1, '应渲染出桩返回的目录')
+})
+
+test('展开态：目录行按 path 再列一次；隐藏目录默认过滤，开关打开后显示', async function (t) {
+  const mounted = mountAddWorkspace(t)
+  const runtime = mounted.runtime
+  let tree = await openAddDialog(runtime, mounted.tree)
+  assert.ok(runtime.textContent(tree).indexOf('Projects') !== -1)
+  assert.equal(runtime.textContent(tree).indexOf('.config'), -1, 'hidden 条目默认不显示')
+
+  const toggle = buttonByText(runtime, tree, makeT()('addWorkspace.showHidden'))
+  assert.notEqual(toggle, undefined, '底部应有「显示隐藏文件夹」开关')
+  tree = runtime.act(function () { toggle.props.onClick({}) })
+  assert.ok(runtime.textContent(tree).indexOf('.config') !== -1, '开关打开后应显示 hidden 条目')
+
+  const row = runtime.findAll(tree, function (node) {
+    return node.tag === 'button' && node.props.className === 'wsb-add-row' &&
+      runtime.textContent(node).indexOf('Projects') !== -1
+  })[0]
+  assert.notEqual(row, undefined, '目录列表里应有 Projects 行')
+  runtime.act(function () { row.props.onClick({}) })
+  tree = await settle(runtime)
+  assert.equal(mounted.built.calls.list.length, 2, '点目录行应再列一次')
+  assert.equal(mounted.built.calls.list[1], '/home/leo/Projects', '参数必须是该行的 path')
+})
+
+test('展开态：点「打开」调 workspaces.create({ path })，成功后对话框关闭', async function (t) {
+  const mounted = mountAddWorkspace(t)
+  const runtime = mounted.runtime
+  let tree = await openAddDialog(runtime, mounted.tree)
+  const openButton = buttonByText(runtime, tree, makeT()('addWorkspace.open'))
+  assert.notEqual(openButton, undefined, '底部应有「打开」按钮')
+  runtime.act(function () { openButton.props.onClick({}) })
+  tree = await settle(runtime)
+  assert.equal(mounted.built.calls.create.length, 1)
+  assert.deepEqual(mounted.built.calls.create[0], { path: mounted.listing.path }, '必须用当前 listing.path 注册')
+  assert.equal(runtime.byClass(tree, 'wsb-add').length, 0, '创建成功后对话框必须关闭')
+})
+
+test('展开态：workspaces.create 失败时对话框仍在，错误行含 error.message', async function (t) {
+  const failure = new Error('同名工作区已存在')
+  const mounted = mountAddWorkspace(t, {
+    workspaces: { create: function () { return Promise.reject(failure) } },
+  })
+  const runtime = mounted.runtime
+  let tree = await openAddDialog(runtime, mounted.tree)
+  const openButton = buttonByText(runtime, tree, makeT()('addWorkspace.open'))
+  runtime.act(function () { openButton.props.onClick({}) })
+  tree = await settle(runtime)
+  assert.equal(runtime.byClass(tree, 'wsb-add').length, 1, '创建失败不能关闭对话框')
+  assert.ok(
+    runtime.textContent(tree).indexOf(makeT()('addWorkspace.failed', { message: failure.message })) !== -1,
+    '错误行必须显示 addWorkspace.failed 模板 + error.message',
+  )
+})
+
+test('展开态：取消与关闭（×）都能关掉对话框', async function (t) {
+  const mounted = mountAddWorkspace(t)
+  const runtime = mounted.runtime
+  let tree = await openAddDialog(runtime, mounted.tree)
+
+  const cancel = buttonByText(runtime, tree, makeT()('addWorkspace.cancel'))
+  assert.notEqual(cancel, undefined, '底部应有「取消」按钮')
+  tree = runtime.act(function () { cancel.props.onClick({}) })
+  assert.equal(runtime.byClass(tree, 'wsb-add').length, 0, '取消后对话框必须消失')
+
+  tree = await openAddDialog(runtime, tree)
+  const close = runtime.byLabel(tree, makeT()('addWorkspace.close'))[0]
+  assert.notEqual(close, undefined, '标题行应有关闭按钮')
+  tree = runtime.act(function () { close.props.onClick({}) })
+  assert.equal(runtime.byClass(tree, 'wsb-add').length, 0, '关闭按钮后对话框必须消失')
+})
+
+test('展开态：「全部工作区 ▾」菜单里有「添加工作区…」，点击先关菜单再开对话框', async function (t) {
+  const mounted = mountAddWorkspace(t)
+  const runtime = mounted.runtime
+  const scope = runtime.byClass(mounted.tree, 'wsb-scope')[0]
+  assert.notEqual(scope, undefined, '区段头应有范围下拉')
+  let tree = runtime.act(function () { scope.props.onClick({}) })
+  assert.ok(runtime.textContent(tree).indexOf(makeT()('menu.addWorkspace')) !== -1, '菜单里应有「添加工作区…」')
+
+  const item = runtime.findAll(tree, function (node) {
+    return typeof node.props.className === 'string' &&
+      node.props.className.indexOf('wsb-menu-item') !== -1 &&
+      runtime.textContent(node) === makeT()('menu.addWorkspace')
+  })[0]
+  assert.notEqual(item, undefined, '「添加工作区…」必须是可点的菜单项')
+  runtime.act(function () { item.props.onClick({}) })
+  tree = await settle(runtime)
+  assert.equal(runtime.byClass(tree, 'wsb-menu').length, 0, '点添加项应先关菜单')
+  assert.equal(runtime.byClass(tree, 'wsb-add').length, 1, '点添加项应打开对话框')
+  assert.equal(mounted.built.calls.list.length, 1)
+})
+
+test('展开态：慢返回的旧 listDirectory 结果不覆盖新目录（竞态）', async function (t) {
+  const slow = {
+    path: '/home/leo/Projects',
+    home: '/home/leo',
+    crumbs: [{ name: 'Projects', path: '/home/leo/Projects', hidden: false }],
+    entries: [{ name: 'in-projects', path: '/home/leo/Projects/in-projects', hidden: false }],
+    truncated: false,
+  }
+  const fast = {
+    path: '/home/leo/Documents',
+    home: '/home/leo',
+    crumbs: [{ name: 'Documents', path: '/home/leo/Documents', hidden: false }],
+    entries: [{ name: 'in-documents', path: '/home/leo/Documents/in-documents', hidden: false }],
+    truncated: false,
+  }
+  const initial = {
+    path: '/home/leo',
+    home: '/home/leo',
+    crumbs: [{ name: 'leo', path: '/home/leo', hidden: false }],
+    entries: [
+      { name: 'Projects', path: '/home/leo/Projects', hidden: false },
+      { name: 'Documents', path: '/home/leo/Documents', hidden: false },
+    ],
+    truncated: false,
+  }
+  const mounted = mountAddWorkspace(t, {
+    navigation: {
+      openSession: function () {},
+      startSession: function () {},
+      listDirectory: function (path) {
+        if (path === '/home/leo/Projects') {
+          return new Promise(function (resolve) { setTimeout(function () { resolve(slow) }, 30) })
+        }
+        if (path === '/home/leo/Documents') return Promise.resolve(fast)
+        return Promise.resolve(initial)
+      },
+      createDirectory: function () { return Promise.resolve('') },
+    },
+  })
+  const runtime = mounted.runtime
+  let tree = await openAddDialog(runtime, mounted.tree)
+
+  const rowOf = function (label) {
+    return runtime.findAll(tree, function (node) {
+      return node.tag === 'button' && node.props.className === 'wsb-add-row' &&
+        runtime.textContent(node).indexOf(label) !== -1
+    })[0]
+  }
+  const projectsRow = rowOf('Projects')
+  const documentsRow = rowOf('Documents')
+  assert.notEqual(projectsRow, undefined)
+  assert.notEqual(documentsRow, undefined)
+  // 先点慢的，再点快的：慢的那份迟到时必须被丢弃。
+  runtime.act(function () { projectsRow.props.onClick({}) })
+  runtime.act(function () { documentsRow.props.onClick({}) })
+  await new Promise(function (resolve) { setTimeout(resolve, 80) })
+  tree = runtime.act(function () {})
+
+  const text = runtime.textContent(tree)
+  assert.ok(text.indexOf('in-documents') !== -1, '新目录的结果必须生效')
+  assert.equal(text.indexOf('in-projects'), -1, '慢返回的旧目录结果不能覆盖新目录')
+})
+
+test('展开态：空目录显示空态文案，truncated 显示截断提示', async function (t) {
+  const makeNav = function (listing) {
+    return {
+      openSession: function () {},
+      startSession: function () {},
+      listDirectory: function () { return Promise.resolve(listing) },
+      createDirectory: function () { return Promise.resolve('') },
+    }
+  }
+  const emptyMounted = mountAddWorkspace(t, {
+    navigation: makeNav({
+      path: '/home/leo/empty', home: '/home/leo', crumbs: [], entries: [], truncated: false,
+    }),
+  })
+  let tree = await openAddDialog(emptyMounted.runtime, emptyMounted.tree)
+  assert.ok(
+    emptyMounted.runtime.textContent(tree).indexOf(makeT()('addWorkspace.empty')) !== -1,
+    '空目录必须显示 addWorkspace.empty',
+  )
+
+  const truncatedMounted = mountAddWorkspace(t, {
+    navigation: makeNav({
+      path: '/home/leo/big', home: '/home/leo',
+      crumbs: [], entries: [{ name: 'a', path: '/home/leo/big/a', hidden: false }], truncated: true,
+    }),
+  })
+  tree = await openAddDialog(truncatedMounted.runtime, truncatedMounted.tree)
+  assert.ok(
+    truncatedMounted.runtime.textContent(tree).indexOf(makeT()('addWorkspace.truncated')) !== -1,
+    'truncated 必须显示 addWorkspace.truncated',
+  )
 })
