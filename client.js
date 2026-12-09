@@ -645,6 +645,7 @@ const zh = {
   'settings.defaultScope': '默认工作区',
   'settings.remember': '记住上次选择',
   'action.search': '搜索会话',
+  'action.closeSearch': '关闭搜索',
   'empty.title': '还没有会话',
   'empty.hint': '在工作区里开一个，会立刻出现在这条时间线上',
   'empty.button': '新建会话',
@@ -693,6 +694,7 @@ const en = {
 'settings.defaultScope': 'Default workspace',
 'settings.remember': 'Remember last selection',
   'action.search': 'Search sessions',
+  'action.closeSearch': 'Close search',
   'empty.title': 'No sessions yet',
   'empty.hint': 'Start one in a workspace and it lands on this timeline',
   'empty.button': 'New session',
@@ -2394,7 +2396,6 @@ function rememberSelection(settings, range, scopeId) {
         var searchBar = null
         if (searchToggle) {
           searchBar = jsxs('div', { className: 'wsb-search', children: [
-            jsx(IconSearchOutlineRegular, { key: 'i', size: 12 }),
             jsx('input', {
               key: 'input',
               ref: searchInputRef,
@@ -2406,7 +2407,7 @@ function rememberSelection(settings, range, scopeId) {
               onChange: function (event) { setQuery(event.target.value) },
               onKeyDown: function (event) {
                 if (event.key !== 'Escape') return
-                // Esc 与 ×、区段头放大镜共用同一个关闭出口（C2）。
+                // Esc 与右侧关闭按钮、区段头放大镜共用同一个关闭出口（C2）。
                 event.stopPropagation()
                 closeSearch()
               },
@@ -2414,7 +2415,7 @@ function rememberSelection(settings, range, scopeId) {
             jsx('button', {
               key: 'close',
               className: 'wsb-icon-btn',
-              'aria-label': t('action.search'),
+              'aria-label': t('action.closeSearch'),
               onClick: closeSearch,
               children: jsx(IconSearchOutlineRegular, { size: 11 }),
             }),
@@ -2536,7 +2537,7 @@ function rememberSelection(settings, range, scopeId) {
               className: 'wsb-icon-btn',
               'aria-label': t('action.search'),
               onClick: function () {
-                // 再点一次 = 关闭，走与 Esc / × 相同的 closeSearch（C2）。
+                // 再点一次 = 关闭，走与 Esc / 关闭按钮相同的 closeSearch（C2）。
                 if (searchToggle) closeSearch()
                 else setSearchToggle(true)
               },

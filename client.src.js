@@ -872,7 +872,6 @@
         var searchBar = null
         if (searchToggle) {
           searchBar = jsxs('div', { className: 'wsb-search', children: [
-            jsx(IconSearchOutlineRegular, { key: 'i', size: 12 }),
             jsx('input', {
               key: 'input',
               ref: searchInputRef,
@@ -884,7 +883,7 @@
               onChange: function (event) { setQuery(event.target.value) },
               onKeyDown: function (event) {
                 if (event.key !== 'Escape') return
-                // Esc 与 ×、区段头放大镜共用同一个关闭出口（C2）。
+                // Esc 与右侧关闭按钮、区段头放大镜共用同一个关闭出口（C2）。
                 event.stopPropagation()
                 closeSearch()
               },
@@ -892,7 +891,7 @@
             jsx('button', {
               key: 'close',
               className: 'wsb-icon-btn',
-              'aria-label': t('action.search'),
+              'aria-label': t('action.closeSearch'),
               onClick: closeSearch,
               children: jsx(IconSearchOutlineRegular, { size: 11 }),
             }),
@@ -1014,7 +1013,7 @@
               className: 'wsb-icon-btn',
               'aria-label': t('action.search'),
               onClick: function () {
-                // 再点一次 = 关闭，走与 Esc / × 相同的 closeSearch（C2）。
+                // 再点一次 = 关闭，走与 Esc / 关闭按钮相同的 closeSearch（C2）。
                 if (searchToggle) closeSearch()
                 else setSearchToggle(true)
               },

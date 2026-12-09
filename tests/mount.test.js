@@ -692,7 +692,7 @@ test('展开态：真实渲染出区段头、工作区分组与会话行', funct
   assert.equal(runtime.byClass(tree, 'wsb-search').length, 0, '默认不展开搜索栏')
 })
 
-test('展开态：点搜索按钮打开搜索栏并聚焦输入框，再点 × 关闭（C2 回归）', function (t) {
+test('展开态：点搜索按钮打开搜索栏并聚焦输入框，再点关闭按钮（C2 回归）', function (t) {
   installDocument()
   installStorage()
   const runtime = createRuntime()
@@ -702,18 +702,27 @@ test('展开态：点搜索按钮打开搜索栏并聚焦输入框，再点 × �
   t.after(function () { runtime.dispose() })
 
   let searchButton = headSearchButton(runtime, tree)
+  assert.equal(searchButton.props['aria-label'], makeT()('action.search'), '区段头按钮仍是「打开搜索」语义')
   tree = runtime.act(function () { searchButton.props.onClick({}) })
   const searchBar = runtime.byClass(tree, 'wsb-search')
   assert.equal(searchBar.length, 1, '点搜索按钮应收起/展开搜索栏')
+  // 输入框左侧不再有装饰放大镜：搜索栏的第一个子节点就是 input
+  assert.equal(searchBar[0].children[0].tag, 'input', '搜索栏第一个子节点必须是 input（左侧装饰图标已删）')
+  // 放大镜只剩右侧按钮里那 1 个（mock 图标组件是字符串，按 tag 数）
+  const searchIcons = runtime.findAll(searchBar[0], function (node) {
+    return node.tag === ICONS.IconSearchOutlineRegular
+  })
+  assert.equal(searchIcons.length, 1, '搜索栏内只应剩右侧关闭按钮上的 1 个放大镜')
   const inputs = runtime.findAll(searchBar[0], function (node) { return node.tag === 'input' })
   assert.equal(inputs.length, 1)
   assert.equal(inputs[0].props.ref.current.focused, true, '打开搜索后输入框应获得焦点')
 
-  // × 关闭：搜索栏收起，且按钮重新变成「打开搜索」语义
+  // 关闭按钮：搜索栏收起，且按钮重新变成「打开搜索」语义
   const closeButtons = runtime.findAll(searchBar[0], function (node) { return node.tag === 'button' })
   assert.equal(closeButtons.length, 1)
+  assert.equal(closeButtons[0].props['aria-label'], makeT()('action.closeSearch'), '关闭按钮语义必须是「关闭搜索」')
   tree = runtime.act(function () { closeButtons[0].props.onClick({}) })
-  assert.equal(runtime.byClass(tree, 'wsb-search').length, 0, '点 × 后搜索栏必须收起（C2：曾关不掉）')
+  assert.equal(runtime.byClass(tree, 'wsb-search').length, 0, '点关闭按钮后搜索栏必须收起（C2：曾关不掉）')
 
   // Esc 同样走统一关闭出口
   searchButton = headSearchButton(runtime, tree)
