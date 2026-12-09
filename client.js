@@ -1718,7 +1718,14 @@ const CSS = `
  */
 function installStyles(doc) {
   const id = 'dsh-workspace-board-styles'
-  if (doc.getElementById(id) !== null) return
+  const existing = doc.getElementById(id)
+  if (existing !== null) {
+    // 插件升级 / HMR 重载时，旧样式表还挂在 head 里。只「存在就跳过」会让新加的类名
+    // 全部裸奔 —— v1.4.0 的对话框就这样退化成 UA 默认样式的多列按钮、铺满整个视口
+    // （iPad 上实测复现）。内容没变就不写 DOM，变了就地替换。
+    if (existing.textContent !== CSS) existing.textContent = CSS
+    return
+  }
   const style = doc.createElement('style')
   style.id = id
   style.textContent = CSS
