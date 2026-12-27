@@ -969,7 +969,22 @@
             if (searchAbortRef.current !== null) searchAbortRef.current.abort()
             var abort = new AbortController()
             searchAbortRef.current = abort
-            props.sessions.search(trimmed, abort.signal).then(function (result) {
+            var remoteSessions = props.sessions
+            // 0.4.0-rc.1 删除了 search(trimmed, signal)，改为 searchStream(request, signal)
+            // 异步迭代器。双版本并存：有 searchStream 用新接口，否则走 0.3.0 的旧 search。
+            if (typeof remoteSessions.searchStream === 'function') {
+              Promise.resolve().then(function () {
+                return model.consumeSearchStream(remoteSessions.searchStream({ query: trimmed }, abort.signal))
+              }).then(function (outcome) {
+                if (abort.signal.aborted) return
+                setRemote(outcome)
+              }).catch(function () {
+                if (abort.signal.aborted) return
+                setRemote({ status: 'failed', items: [], hasMore: false })
+              })
+              return
+            }
+            remoteSessions.search(trimmed, abort.signal).then(function (result) {
               if (abort.signal.aborted) return
               if (!result.ok) { setRemote({ status: remoteFailureStatus(result.error), items: [], hasMore: false }); return }
               setRemote({ status: 'ready', items: result.value.items, hasMore: result.value.hasMore })

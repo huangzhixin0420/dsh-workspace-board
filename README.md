@@ -145,11 +145,12 @@ chooser 能力，web 端不保证可用）：`listDirectory()` 无参从 Host �
 | 路 | 数据源 | 生效时机 |
 |---|---|---|
 | 本地元数据 | `model.searchLocal`：会话标题 + 所属工作区名，大小写不敏感，排除归档与 subagent 会话 | 输入即生效（无网络、不受防抖影响） |
-| 服务端内容 | `props.sessions.search` | 索引可用时（250ms 防抖，可 abort） |
+| 服务端内容 | `props.sessions.searchStream`（DSH 0.4.0+，异步迭代器）/ 回退 `props.sessions.search`（0.3.x） | 索引可用时（250ms 防抖，可 abort） |
 
 两路按 sessionId 去重（本地优先），合并后按 `updatedAt` 倒序，渲染行数与 SDK 的
-`searchResultLimit`（缺省 50）对齐。服务端索引被部署关掉（`SESSION_QUERY_SEARCH_DISABLED`，
-默认 `openAt: never`）、报错或超时时，只显示本地结果、**不报「搜索失败」**；
+`searchResultLimit`（缺省 50）对齐。服务端索引被部署关掉（0.3.x 的
+`SESSION_QUERY_SEARCH_DISABLED` 或 0.4.0 的 `done.available === false`，默认
+`openAt: never`）、报错或超时时，只显示本地结果、**不报「搜索失败」**；
 只有本地也为空且远端确实失败时才提示失败。
 
 ## 安装
@@ -218,7 +219,8 @@ node build.mjs                # 从 client.src.js + lib/ 生成单文件 client.
 替代方案：
 
 - 搜索：插件自己实现了。本地按「会话标题 + 所属工作区名」立即匹配，再与服务端内容搜索按
-  sessionId 合并去重、统一按 `updatedAt` 倒序；服务端禁用索引时只显示本地结果，不报错（详见「搜索」一节）
+  sessionId 合并去重、统一按 `updatedAt` 倒序；服务端禁用索引时只显示本地结果，不报错（详见「搜索」一节）。
+  服务端搜索同时兼容 DSH 0.3.x 的 `sessions.search` 与 0.4.0+ 的 `sessions.searchStream`
 - 新建会话：分组头的 `+`、菜单里的 `+`、单工作区区段头、主界面标题栏，
   全部调 `uiWorkspace.startSession(workspaceId)`
 

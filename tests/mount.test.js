@@ -950,6 +950,128 @@ test('展开态：远端请求在途且本地无命中时显示载入中，不�
   assert.equal(text.indexOf(makeT()('search.failed')), -1, '在途时不能误报失败')
 })
 
+/**
+ * 0.4.0 流式搜索 props：sessions 只有 searchStream（没有旧 search），
+ * 用于验证新接口分支，以及不会误走旧 search。
+ * @param {number} now - 当前时刻
+ * @param {Function} searchStream - sessions.searchStream 的实现
+ * @returns {object} 宽屏 props
+ */
+function makeStreamSearchProps(now, searchStream) {
+  return makeWideProps({
+    useSessions: function (selector) { return selector(makeSearchStore(now)) },
+    useWorkspaces: function (selector) { return selector(makeSearchWorkspaces()) },
+    sessions: { searchStream: searchStream },
+  })
+}
+
+test('展开态：0.4.0 searchStream 多批 matches 累积、显式映射 sessionId 并与本地去重（v1.5.0）', async function (t) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const now = Date.now()
+  const calls = []
+  const wideProps = makeStreamSearchProps(now, function (request, signal) {
+    calls.push({ request: request, signal: signal })
+    return (async function* () {
+      yield { type: 'matches', items: [{ sessionId: 'd1', title: '远端标题', field: 'content', snippet: 'x', highlights: [] }] }
+      yield { type: 'matches', items: [{ sessionId: 'r1', field: 'content', snippet: 'y', highlights: [] }] }
+      yield { type: 'done', hasMore: false, available: true, complete: true }
+    })()
+  })
+  let tree = runtime.render(runtime.jsx(sidebar.component, wideProps))
+  t.after(function () { runtime.dispose() })
+
+  const searchButton = headSearchButton(runtime, tree)
+  tree = runtime.act(function () { searchButton.props.onClick({}) })
+  tree = await searchFor(runtime, tree, 'Development')
+
+  assert.equal(calls.length, 1, '250ms 防抖只应发一次 searchStream')
+  assert.deepEqual(calls[0].request, { query: 'Development' }, '请求只用 { query: trimmed }')
+  assert.equal(calls[0].signal instanceof AbortSignal, true, '必须传 AbortSignal')
+  const rows = runtime.byClass(tree, 'wsb-row')
+  assert.equal(rows.length, 2, '本地 d1 + 远端 d1/r1 去重后应为 2 行')
+  const text = runtime.textContent(tree)
+  assert.equal(text.split('Development 讨论').length - 1, 1, 'd1 只能出现一次')
+  assert.ok(text.indexOf('远端内容命中') !== -1, '远端独有命中必须出现')
+  assert.ok(text.indexOf('远端内容命中') < text.indexOf('Development 讨论'), '合并结果必须按 updatedAt 倒序')
+  assert.equal(text.indexOf(makeT()('search.failed')), -1, '成功时不能出现失败文案')
+})
+
+test('展开态：0.4.0 done.available=false 且本地无命中 → 「没有匹配」，不是「搜索失败」（v1.5.0）', async function (t) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const now = Date.now()
+  const wideProps = makeStreamSearchProps(now, function () {
+    return (async function* () {
+      yield { type: 'done', hasMore: false, available: false, complete: false }
+    })()
+  })
+  let tree = runtime.render(runtime.jsx(sidebar.component, wideProps))
+  t.after(function () { runtime.dispose() })
+
+  const searchButton = headSearchButton(runtime, tree)
+  tree = runtime.act(function () { searchButton.props.onClick({}) })
+  tree = await searchFor(runtime, tree, 'zzz-not-exist')
+
+  const text = runtime.textContent(tree)
+  assert.equal(runtime.byClass(tree, 'wsb-row').length, 0, '无命中时不应渲染会话行')
+  assert.ok(text.indexOf(makeT()('search.empty')) !== -1, '部署无全文索引且本地无命中 → 显示「没有匹配的会话」')
+  assert.equal(text.indexOf(makeT()('search.failed')), -1, 'available=false 不是失败，不许渲染「搜索失败」')
+})
+
+test('展开态：0.4.0 done.available=false 时仍显示本地命中，不报失败（v1.5.0）', async function (t) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const now = Date.now()
+  const wideProps = makeStreamSearchProps(now, function () {
+    return (async function* () {
+      yield { type: 'done', hasMore: false, available: false, complete: false }
+    })()
+  })
+  let tree = runtime.render(runtime.jsx(sidebar.component, wideProps))
+  t.after(function () { runtime.dispose() })
+
+  const searchButton = headSearchButton(runtime, tree)
+  tree = runtime.act(function () { searchButton.props.onClick({}) })
+  tree = await searchFor(runtime, tree, 'Development')
+
+  const text = runtime.textContent(tree)
+  assert.equal(runtime.byClass(tree, 'wsb-row').length, 1, '本地标题命中必须渲染出会话行')
+  assert.ok(text.indexOf('Development 讨论') !== -1)
+  assert.equal(text.indexOf(makeT()('search.failed')), -1, '不许渲染「搜索失败」')
+  assert.equal(text.indexOf(makeT()('search.empty')), -1, '有本地结果时不许显示「没有匹配」')
+})
+
+test('展开态：0.4.0 searchStream 迭代失败时显示失败文案（v1.5.0）', async function (t) {
+  installDocument()
+  installStorage()
+  const runtime = createRuntime()
+  const sidebar = setupSidebar(runtime)
+  const now = Date.now()
+  const wideProps = makeStreamSearchProps(now, function () {
+    return (async function* () {
+      yield { type: 'matches', items: [] }
+      throw new Error('stream failed')
+    })()
+  })
+  let tree = runtime.render(runtime.jsx(sidebar.component, wideProps))
+  t.after(function () { runtime.dispose() })
+
+  const searchButton = headSearchButton(runtime, tree)
+  tree = runtime.act(function () { searchButton.props.onClick({}) })
+  tree = await searchFor(runtime, tree, '会失败的流式搜索')
+
+  const text = runtime.textContent(tree)
+  assert.ok(text.indexOf(makeT()('search.failed')) !== -1, '流式搜索失败必须显示失败文案')
+  assert.equal(text.indexOf(makeT()('search.empty')), -1, '失败态不能误报成「没有匹配」')
+})
+
 // ---------------------------------------------------------------------------
 // 第二层：侧栏「添加工作区」入口（v1.4.0）
 //

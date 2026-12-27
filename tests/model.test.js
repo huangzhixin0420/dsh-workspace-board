@@ -18,6 +18,7 @@ import {
   SESSION_STATE, TIMELINE_BUCKETS, sessionState, calendarDay, inTimeRange, timelineBucket,
   relativeTimeText, projectRows, deriveSkeleton, deriveTimeline, countByRange,
   countByWorkspace, resolveWorkspace, searchLocal, UNGROUPED_ID,
+  mapSearchStreamItem, mapSearchStreamItems, searchStreamOutcome, consumeSearchStream,
 } from '../lib/model.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -649,3 +650,69 @@ test('searchLocal：没有命中时返回空数组', function () {
   const sessions = [titled('a', 'Development', NOW - 1000)]
   assert.deepEqual(search({ sessions: sessions, workspaces: [w('ws1', ['a'])], query: 'nonexistent' }), [])
 })
+
+// ---------------------------------------------------------------------------
+// 流式搜索（DSH 0.4.0-rc.1：sessions.searchStream 替代 search）
+// ---------------------------------------------------------------------------
+
+test('mapSearchStreamItems：0.4.0 SessionSearchItem 显式映射为 sessionId，丢弃其它字段', function () {
+  // 上游字段：{ sessionId, title?, field, snippet, highlights }（扁平，无嵌套 session）
+  const upstream = [
+    { sessionId: 'a', title: '标题 A', field: 'content', snippet: '片段', highlights: [{ start: 0, end: 1 }] },
+    { sessionId: 'b' },
+  ]
+  assert.deepEqual(mapSearchStreamItems(upstream), [{ sessionId: 'a' }, { sessionId: 'b' }])
+  // 非法项直接跳过，不能带进状态机
+  assert.deepEqual(
+    mapSearchStreamItems([null, {}, { sessionId: '' }, { sessionId: 7 }, { sessionId: 'c' }]),
+    [{ sessionId: 'c' }],
+  )
+  assert.deepEqual(mapSearchStreamItems(undefined), [])
+  assert.deepEqual(mapSearchStreamItems(null), [])
+  assert.deepEqual(mapSearchStreamItem({ sessionId: 'a', snippet: 'x' }), { sessionId: 'a' })
+  assert.equal(mapSearchStreamItem(null), null)
+})
+
+test('searchStreamOutcome：done.available=false 是「索引未启用」而非失败，清空并置 disabled', function () {
+  assert.deepEqual(
+    searchStreamOutcome([{ sessionId: 'a' }], { type: 'done', hasMore: false, available: false, complete: false }),
+    { status: 'disabled', items: [], hasMore: false },
+  )
+})
+
+test('searchStreamOutcome：正常 done 透传 hasMore，缺失 done 时 hasMore=false', function () {
+  assert.deepEqual(
+    searchStreamOutcome([{ sessionId: 'a' }], { type: 'done', hasMore: true, available: true, complete: true }),
+    { status: 'ready', items: [{ sessionId: 'a' }], hasMore: true },
+  )
+  assert.deepEqual(searchStreamOutcome([], null), { status: 'ready', items: [], hasMore: false })
+})
+
+test('consumeSearchStream：聚合多个 matches 批次，done 后返回 ready', async function () {
+  const stream = (async function* () {
+    yield { type: 'matches', items: [{ sessionId: 'a', title: 'A', field: 'title', snippet: 'a', highlights: [] }] }
+    yield { type: 'matches', items: [{ sessionId: 'b' }] }
+    yield { type: 'done', hasMore: true, available: true, complete: false }
+  })()
+  assert.deepEqual(await consumeSearchStream(stream), {
+    status: 'ready',
+    items: [{ sessionId: 'a' }, { sessionId: 'b' }],
+    hasMore: true,
+  })
+})
+
+test('consumeSearchStream：done.available=false 时没有 matches 且置 disabled，不报失败', async function () {
+  const stream = (async function* () {
+    yield { type: 'done', hasMore: false, available: false, complete: false }
+  })()
+  assert.deepEqual(await consumeSearchStream(stream), { status: 'disabled', items: [], hasMore: false })
+})
+
+test('consumeSearchStream：流提前结束（无 done）仍按 ready 处理，空流亦然', async function () {
+  const partial = (async function* () {
+    yield { type: 'matches', items: [{ sessionId: 'a' }] }
+  })()
+  assert.deepEqual(await consumeSearchStream(partial), { status: 'ready', items: [{ sessionId: 'a' }], hasMore: false })
+  assert.deepEqual(await consumeSearchStream(null), { status: 'ready', items: [], hasMore: false })
+})
+

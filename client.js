@@ -476,6 +476,81 @@ function compareRowsWithKey(a, b) {
 }
 
 /**
+ * 把 0.4.0 `SessionSearchItem` 映射成本插件搜索结果行所需的最小字段。
+ *
+ * 上游字段：`{ sessionId, title?, field, snippet, highlights }`（扁平结构，
+ * 没有嵌套的 session 对象）。本插件只按 sessionId 从本地 SessionSummary
+ * 补标题/时间/工作区/状态，snippet 与 highlights 不渲染，因此显式丢弃，
+ * 不把上游对象原样透传进状态机。
+ * @param {any} item - 上游 SessionSearchItem
+ * @returns {{ sessionId: string } | null} 映射后的项；非法项返回 null
+ */
+function mapSearchStreamItem(item) {
+  if (item === null || typeof item !== 'object') return null
+  if (typeof item.sessionId !== 'string' || item.sessionId === '') return null
+  return { sessionId: item.sessionId }
+}
+
+/**
+ * 批量映射上游搜索结果项，跳过非法项。
+ * @param {readonly any[] | undefined | null} items - 上游 items 批次
+ * @returns {Array<{ sessionId: string }>} 映射后的项
+ */
+function mapSearchStreamItems(items) {
+  const out = []
+  if (!Array.isArray(items)) return out
+  for (const item of items) {
+    const mapped = mapSearchStreamItem(item)
+    if (mapped !== null) out.push(mapped)
+  }
+  return out
+}
+
+/**
+ * 把累积的远端命中与 `done` 帧归约成远端状态机的终态。
+ *
+ * 0.4.0 `done.available === false` 表示部署没有全文索引、未发任何 matches，
+ * 不是错误：对齐 0.3.0 服务端禁用索引的语义，置为 `disabled`（本地匹配仍会
+ * 展示，不会误报「搜索失败」）。
+ * @param {Array<{ sessionId: string }>} items - 已累积的映射后命中项
+ * @param {object | null | undefined} done - 0.4.0 done 帧（可能缺失）
+ * @returns {{ status: string, items: Array<{ sessionId: string }>, hasMore: boolean }} 远端状态
+ */
+function searchStreamOutcome(items, done) {
+  if (done !== null && typeof done === 'object' && done.available === false) {
+    return { status: 'disabled', items: [], hasMore: false }
+  }
+  const hasMore = done !== null && typeof done === 'object' && done.hasMore === true
+  return { status: 'ready', items: items.slice(), hasMore: hasMore }
+}
+
+/**
+ * 消费 0.4.0 `sessions.searchStream` 的异步迭代器，累积所有 `matches` 批次，
+ * 在流结束后返回远端终态（见 searchStreamOutcome）。
+ *
+ * 只做数据归约：不读写 DOM、不持引用。abort/网络错误会从迭代中抛出，
+ * 由调用方按 signal.aborted 决定是否吞掉或置失败态。
+ * @param {AsyncIterable<any> | null | undefined} stream - searchStream 的返回值
+ * @returns {Promise<{ status: string, items: Array<{ sessionId: string }>, hasMore: boolean }>} 远端终态
+ */
+async function consumeSearchStream(stream) {
+  let items = []
+  let done = null
+  if (stream !== null && stream !== undefined && typeof stream[Symbol.asyncIterator] === 'function') {
+    for await (const frame of stream) {
+      if (frame === null || typeof frame !== 'object') continue
+      if (frame.type === 'matches') {
+        const mapped = mapSearchStreamItems(frame.items)
+        for (const item of mapped) items.push(item)
+      } else if (frame.type === 'done') {
+        done = frame
+      }
+    }
+  }
+  return searchStreamOutcome(items, done)
+}
+
+/**
  * 骨架视图：每个工作区一组，组内「全部进行中/待回答 + 最近 1 条空闲」。
  * 有进行中的组排在前面，其余按组内最新活跃时间倒序。
  *
@@ -612,7 +687,7 @@ function countByWorkspace(sessions, workspaces, archivedIds, timeRange, now) {
   return counts
 }
 
-    return { sessionState, calendarDay, startOfDay, inTimeRange, timelineBucket, relativeTimeText, projectRows, resolveWorkspace, searchLocal, deriveSkeleton, deriveTimeline, countByRange, countByWorkspace, UNGROUPED_ID, SESSION_STATE, TIME_RANGES, TIME_RANGES_ORDER, TIMELINE_BUCKETS }
+    return { sessionState, calendarDay, startOfDay, inTimeRange, timelineBucket, relativeTimeText, projectRows, resolveWorkspace, searchLocal, mapSearchStreamItem, mapSearchStreamItems, searchStreamOutcome, consumeSearchStream, deriveSkeleton, deriveTimeline, countByRange, countByWorkspace, UNGROUPED_ID, SESSION_STATE, TIME_RANGES, TIME_RANGES_ORDER, TIMELINE_BUCKETS }
   })()
 
   var locales = (function () {
@@ -2802,7 +2877,22 @@ function rememberSelection(settings, range, scopeId) {
             if (searchAbortRef.current !== null) searchAbortRef.current.abort()
             var abort = new AbortController()
             searchAbortRef.current = abort
-            props.sessions.search(trimmed, abort.signal).then(function (result) {
+            var remoteSessions = props.sessions
+            // 0.4.0-rc.1 删除了 search(trimmed, signal)，改为 searchStream(request, signal)
+            // 异步迭代器。双版本并存：有 searchStream 用新接口，否则走 0.3.0 的旧 search。
+            if (typeof remoteSessions.searchStream === 'function') {
+              Promise.resolve().then(function () {
+                return model.consumeSearchStream(remoteSessions.searchStream({ query: trimmed }, abort.signal))
+              }).then(function (outcome) {
+                if (abort.signal.aborted) return
+                setRemote(outcome)
+              }).catch(function () {
+                if (abort.signal.aborted) return
+                setRemote({ status: 'failed', items: [], hasMore: false })
+              })
+              return
+            }
+            remoteSessions.search(trimmed, abort.signal).then(function (result) {
               if (abort.signal.aborted) return
               if (!result.ok) { setRemote({ status: remoteFailureStatus(result.error), items: [], hasMore: false }); return }
               setRemote({ status: 'ready', items: result.value.items, hasMore: result.value.hasMore })
